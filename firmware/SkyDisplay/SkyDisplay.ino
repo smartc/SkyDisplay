@@ -130,7 +130,7 @@ static void buildAbout(StatusInfo& st, int page) {
   auto L = [&](const String& l, const String& v, bool warn = false) { if (st.nLeft < 8) { st.left[st.nLeft++] = {l, v, warn}; } };
   st.qrUrl = REPO_URL;
   if (page == 1) {
-    st.title = "Forecast credits";
+    st.title = "Forecast Credits";
     st.qrUrl = DDA_URL; st.qrTitle = "Clear Sky Charts and more"; st.qrCaption = "Dark Dragons";
     L("CLEAR SKY CHART", "Created by Attilla Danko");
     L("MAINTAINED BY", "Dark Dragons Astronomy");
@@ -142,7 +142,7 @@ static void buildAbout(StatusInfo& st, int page) {
     return;
   }
   if (page == 2) {
-    st.title = "Open source";
+    st.title = "Open Source";
     L("LOVYANGFX", "MIT, BSD-2-Clause  \xC2\xB7  lovyan03");
     L("ARDUINOJSON", "MIT  \xC2\xB7  Benoit Blanchon");
     L("WIFIMANAGER", "MIT  \xC2\xB7  tzapu");
@@ -499,11 +499,9 @@ void setup() {
   uiBegin(cfg.brightness);
   uiMessage("SkyDisplay", "Connecting to Wi-Fi...");
 
-  WiFi.mode(WIFI_STA);
-  WiFi.setHostname(cfg.hostname.c_str());
-  WiFiManager wm;
-  wm.setDebugOutput(true, WM_DEBUG_VERBOSE);  // logs each request the setup page receives
   // Log devices joining the setup network and getting an address (diagnoses phones that can't open the page).
+  // Registered before Wi-Fi starts: the event task walks this callback list on the other core, and adding to it
+  // while events arrive reallocated the list under it (core 3.3.7 has no lock), a boot loop crash in 0.8.3.
   WiFi.onEvent([](WiFiEvent_t, WiFiEventInfo_t info) {
     const uint8_t* m = info.wifi_ap_staconnected.mac;
     Serial.printf("[setup] device joined setup network: %02x:%02x:%02x:..\n", m[0], m[1], m[2]);
@@ -511,6 +509,10 @@ void setup() {
   WiFi.onEvent([](WiFiEvent_t, WiFiEventInfo_t info) {
     Serial.printf("[setup] gave address %s to a device\n", IPAddress(info.wifi_ap_staipassigned.ip.addr).toString().c_str());
   }, ARDUINO_EVENT_WIFI_AP_STAIPASSIGNED);
+  WiFi.mode(WIFI_STA);
+  WiFi.setHostname(cfg.hostname.c_str());
+  WiFiManager wm;
+  wm.setDebugOutput(true, WM_DEBUG_VERBOSE);  // logs each request the setup page receives
   wm.setAPCallback(onPortal);
   wm.setConnectTimeout(20);
   // With a network saved, don't wait on the setup network forever (after a power cut the router is often slower to

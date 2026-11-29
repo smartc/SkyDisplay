@@ -67,15 +67,92 @@ static bool parseAlpaca(String s, String& base, int& dev) {
 }
 
 static uint32_t txn = 1;
+
+// Alpaca asks each client for its own ClientID; derive one from the MAC so two displays don't share it.
+static uint32_t clientId() {
+  static uint32_t id = 0;
+  if (!id) { id = (uint32_t)(ESP.getEfuseMac() & 0x7FFFFFFF); if (!id) id = 7; }
+  return id;
+}
+static String clientArgs() { return "ClientID=" + String(clientId()) + "&ClientTransactionID=" + String(txn++); }
+
+// ---------- Alpaca connection ----------
+// A client must set Connected=true before it uses a device. A device can drop back to disconnected at any time
+// (its server restarts, or another client disconnects it), so each one is re-checked now and then, and a
+// NotConnected error (0x407) reconnects it at once.
+static const int ALPACA_NOT_CONNECTED = 0x407;
+static const uint32_t ALPACA_RECHECK_MS = 60000;
+struct AlpacaConn { String key; uint32_t checkedMs = 0; bool connected = false; };
+static AlpacaConn conns[12];
+
+static AlpacaConn& connFor(const String& key) {
+  int oldest = 0;
+  for (int i = 0; i < (int)(sizeof conns / sizeof conns[0]); i++) {
+    if (conns[i].key == key) return conns[i];
+    if (conns[i].checkedMs < conns[oldest].checkedMs || !conns[i].key.length()) oldest = i;
+  }
+  conns[oldest] = AlpacaConn(); conns[oldest].key = key;
+  return conns[oldest];
+}
+
+static int putForm(const String& url, const String& body, JsonDocument& doc) {
+  if (WiFi.status() != WL_CONNECTED) return -1;
+  bool tls = url.startsWith("https://");
+  WiFiClient plain; WiFiClientSecure secure;
+  if (tls) secure.setInsecure();
+  HTTPClient http;
+  http.setConnectTimeout(1500);
+  http.setTimeout(8000);  // connecting can take a while (the server may open serial ports or sockets)
+  http.setUserAgent("SkyDisplay/" FIRMWARE_VERSION);
+  if (!(tls ? http.begin(secure, url) : http.begin(plain, url))) return -1;
+  http.addHeader("Content-Type", "application/x-www-form-urlencoded");
+  int code = http.PUT(body);
+  if (code > 0) {
+    JsonDocument filter; filter["ErrorNumber"] = true; filter["ErrorMessage"] = true;
+    deserializeJson(doc, http.getString(), DeserializationOption::Filter(filter));
+  }
+  http.end();
+  return code;
+}
+
+// Make sure the device is connected: ask it (at most once a minute, or sooner when forced) and connect it if
+// it isn't. Returns CONN_JUST_CONNECTED when it had to connect it, CONN_FAILED when the device answered but
+// would not connect, CONN_NO_ANSWER when it didn't answer at all, otherwise CONN_OK (connected or recently checked).
+enum { CONN_OK, CONN_JUST_CONNECTED, CONN_FAILED, CONN_NO_ANSWER };
+static int alpacaEnsure(const String& base, const char* type, int dev, bool force = false) {
+  String root = base + "/api/v1/" + type + "/" + String(dev) + "/connected";
+  AlpacaConn& c = connFor(root);
+  uint32_t age = millis() - c.checkedMs;
+  if (c.checkedMs && age < (force ? 5000u : ALPACA_RECHECK_MS)) return c.connected ? CONN_OK : CONN_FAILED;
+  JsonDocument filter; filter["Value"] = true; filter["ErrorNumber"] = true;
+  JsonDocument d;
+  int code = getJson(root + "?" + clientArgs(), filter, d, 4000);
+  if (code != 200 && code != 400 && code != 500) { c.connected = false; c.checkedMs = 0; return CONN_NO_ANSWER; }  // asked again next time
+  c.checkedMs = millis(); if (!c.checkedMs) c.checkedMs = 1;
+  if ((d["ErrorNumber"] | 0) == 0 && (d["Value"] | false)) { c.connected = true; return CONN_OK; }
+  JsonDocument r;
+  int pc = putForm(root, "Connected=True&" + clientArgs(), r);
+  c.connected = pc == 200 && (r["ErrorNumber"] | -1) == 0;
+  Serial.printf("[obs] %s/%d at %s was not connected: %s\n", type, dev, base.c_str(),
+                c.connected ? "connected it" : ("connect failed: " + String(r["ErrorMessage"] | String(pc))).c_str());
+  return c.connected ? CONN_JUST_CONNECTED : CONN_FAILED;
+}
+
 // One Alpaca property. Returns true when the device answered; ok false when it returned an Alpaca error.
 static bool alpaca(const String& base, const char* type, int dev, const char* prop, JsonDocument& doc, bool& ok, String* err = nullptr, const String& extra = "") {
   JsonDocument filter;
   filter["Value"] = true; filter["ErrorNumber"] = true; filter["ErrorMessage"] = true;
   filter["Comments"]["UnsafeMonitors"][0]["Monitor"] = true;   // Llama Watch: why it's unsafe
   filter["Comments"]["UnsafeMonitors"][0]["Reason"] = true;
-  String url = base + "/api/v1/" + type + "/" + String(dev) + "/" + prop + "?ClientID=7&ClientTransactionID=" + String(txn++) + extra;
-  int code = getJson(url, filter, doc, 4000);
+  if (alpacaEnsure(base, type, dev) == CONN_NO_ANSWER) return false;  // offline: don't wait a second timeout on the property
+  String url = base + "/api/v1/" + type + "/" + String(dev) + "/" + prop + "?";
+  int code = getJson(url + clientArgs() + extra, filter, doc, 4000);
   if (code != 200 && code != 400 && code != 500) return false;  // no answer
+  if ((doc["ErrorNumber"] | 0) == ALPACA_NOT_CONNECTED && alpacaEnsure(base, type, dev, true) == CONN_JUST_CONNECTED) {  // e.g. the server restarted
+    doc.clear();
+    code = getJson(url + clientArgs() + extra, filter, doc, 4000);
+    if (code != 200 && code != 400 && code != 500) return false;
+  }
   ok = (doc["ErrorNumber"] | 0) == 0 && !doc["Value"].isNull();
   if (!ok && err) *err = doc["ErrorMessage"] | "";
   return true;
@@ -275,7 +352,12 @@ void obsPoll(Observatory& o, const ObsConfig& c) {
   // Safety verdict
   o.safety.configured = parseAlpaca(c.safety, base, dev);
   if (o.safety.configured) {
-    if (alpaca(base, "safetymonitor", dev, "issafe", d, ok)) {
+    bool answered = alpaca(base, "safetymonitor", dev, "issafe", d, ok);
+    // A disconnected SafetyMonitor reports unsafe instead of an error, so check before believing it.
+    if (answered && ok && !(d["Value"] | false) && alpacaEnsure(base, "safetymonitor", dev, true) == CONN_JUST_CONNECTED) {
+      d.clear(); answered = alpaca(base, "safetymonitor", dev, "issafe", d, ok);
+    }
+    if (answered) {
       o.safety.online = ok;
       o.safety.safe = ok && (d["Value"] | false);
       o.safety.reason = "";
@@ -301,6 +383,9 @@ void obsPoll(Observatory& o, const ObsConfig& c) {
     }
   } else if (o.rain.configured && parseAlpaca(rc, base, dev)) {
     o.rain.online = alpaca(base, "safetymonitor", dev, "issafe", d, ok) && ok;
+    if (o.rain.online && !(d["Value"] | true) && alpacaEnsure(base, "safetymonitor", dev, true) == CONN_JUST_CONNECTED) {
+      d.clear(); o.rain.online = alpaca(base, "safetymonitor", dev, "issafe", d, ok) && ok;  // see the safety verdict above
+    }
     o.rain.wet = o.rain.online && !(d["Value"] | true);
   }
 
@@ -406,7 +491,7 @@ String obsDiscoverJson() {
     String base = "http://" + hits[i].ip.toString() + ":" + String(hits[i].port);
     JsonDocument f; f["Value"][0]["DeviceName"] = true; f["Value"][0]["DeviceType"] = true; f["Value"][0]["DeviceNumber"] = true;
     JsonDocument d;
-    if (getJson(base + "/management/v1/configureddevices?ClientID=7&ClientTransactionID=1", f, d, 2500) != 200) continue;
+    if (getJson(base + "/management/v1/configureddevices?" + clientArgs(), f, d, 2500) != 200) continue;
     for (JsonVariantConst v : d["Value"].as<JsonArrayConst>()) {
       JsonObject o = arr.add<JsonObject>();
       String addr = hits[i].ip.toString() + (hits[i].port == 11111 ? String("") : ":" + String(hits[i].port));

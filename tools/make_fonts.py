@@ -23,7 +23,8 @@ FONTS = [
     ("F_BIG",    "Bold",     36),   # verdict words
     ("F_HUGE",   "Bold",     48),   # outside temperature on the weather screen
 ]
-CHARS = [chr(c) for c in range(0x20, 0x7F)] + ["°", "·", "–", "≤", "≥"]
+# ² mag/arcsec², ″ guiding RMS. Sorted: LovyanGFX finds glyphs by binary search on the codepoint.
+CHARS = sorted([chr(c) for c in range(0x20, 0x7F)] + ["°", "·", "–", "≤", "≥", "²", "″"])
 
 
 def vlw(ttf_path, px):

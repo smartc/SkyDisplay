@@ -77,7 +77,9 @@ static void cleanText(const char* in, bool html, char* out, size_t sz) {
     if (bad) continue;
     switch (cp) {
       case 0x2018: case 0x2019: case 0x201B: case 0x2032: putc1('\''); break;
-      case 0x201C: case 0x201D: case 0x2033: putc1('"'); break;
+      case 0x201C: case 0x201D: putc1('"'); break;
+      case 0x2033: put("\xE2\x80\xB3"); break;  // double prime (arcseconds)
+      case 0x00B2: put("\xC2\xB2"); break;
       case 0x2013: case 0x2014: case 0x2212: put("\xE2\x80\x93"); break;  // en dash (in the fonts)
       case 0x2026: put("..."); break;
       case 0x00A0: case 0x2009: case 0x202F: putc1(' '); break;
