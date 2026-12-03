@@ -426,13 +426,14 @@ static void webShowScreen(int s) {
   if (s < 0 || s >= SCREEN_COUNT || !screenOn(s)) return;
   ui.screen = s; lastTouchMs = millis(); drawScreen();
 }
+// Status bar items for the settings page: "label\tvalue" lines; a "Problem" item is shown as the error line.
 static String webStatus() {
-  String s = "Firmware " FIRMWARE_VERSION " | chart " + chartTarget().key;
-  if (ui.problem.length()) s += " | problem: " + ui.problem;
-  else if (ui.lastCheckOk) {
+  String s = "Chart\t" + chartTarget().key + "\n";
+  if (ui.lastCheckOk) {
     struct tm tmv; localtime_r(&ui.lastCheckOk, &tmv);
-    char b[24]; snprintf(b, sizeof b, " | checked %02d:%02d", tmv.tm_hour, tmv.tm_min); s += b;
+    char b[24]; snprintf(b, sizeof b, "Checked\t%02d:%02d\n", tmv.tm_hour, tmv.tm_min); s += b;
   }
+  if (ui.problem.length()) s += "Problem\t" + ui.problem + "\n";
   return s;
 }
 

@@ -1,0 +1,20 @@
+{
+  "chart": "c3nbm",
+  "cloudroll_url": "http://127.0.0.1:8090",
+  "timezone": "America/Edmonton",
+  "database": "forecast_verify.sqlite",
+  "min_samples_per_hour": 20,
+  "leads": [
+    {"name": "day before", "day": -1, "time": "18:00"},
+    {"name": "morning of", "day": 0, "time": "06:00"},
+    {"name": "evening of", "day": 0, "time": "18:00"}
+  ],
+  "max_forecast_age_hours": 8,
+  "scoring": {
+    "good_max_cloud": 20,
+    "good_min_trans": 3,
+    "go_min_hours": 4,
+    "lone_hours": 3,
+    "weights": {"rdps": 5, "ecmwf": 5, "hrrr": 5}
+  }
+}

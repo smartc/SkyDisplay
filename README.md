@@ -11,6 +11,15 @@ It answers one question at a glance: is tonight, or tomorrow night, worth settin
 - **Forecast:** Now / Tonight / Tomorrow tiles (GO, MAYBE, NO) scored for deep-sky imaging, and a 52-hour strip of
   cloud (RDPS, ECMWF, HRRR), transparency, seeing and darkness. A rotating footer shows the moon phase, moonrise and
   moonset, sunset, astronomical dark, sunrise, peak humidity, calmest wind and seeing.
+  - **Scoring:** each hour's cloud is a weighted average of the three models. The weights are on the settings page's
+    Forecast tab and are equal by default. A good hour has 20% cloud or less and at least average transparency.
+    - **GO:** 4 good hours in a row.
+    - **MAYBE:** a shorter run of good hours, or enough good-or-fair hours. A night the average rates NO is also
+      MAYBE when one model on its own shows 3 or more good hours in a row. The tile then names that model, e.g.
+      "Clear 23–08" over "RDPS only, 9h". A model weighted lower than the heaviest needs proportionally more
+      hours.
+    - [`tools/forecast_verify`](tools/forecast_verify) scores each model against a sky sensor, to help set the
+      weights.
 - **Weather:** current conditions, a 24-hour temperature and dew point trace, dew-risk warning, wind, pressure trend,
   tonight's cloud cover, and a strip with today's daytime forecast (until mid-afternoon), tonight and the next four
   days (day high and low, night-time cloud and chance of precipitation), from a Weather Underground personal weather
@@ -136,6 +145,9 @@ Tools (Python 3 with Pillow):
 - `tools/make_fonts.py` regenerates `fonts.h` from the TrueType files in `tools/fonts`.
 - `tools/flash_and_shot.ps1 -Board wt32|indicator` (PowerShell) builds, flashes and saves a screenshot over USB serial;
   `tools/shot_to_png.py` converts the raw screenshot.
+- `tools/forecast_verify/` runs on a Linux box beside [CloudRoll](https://github.com/smartc/cloudroll). It logs every
+  Clear Sky Chart and the sky sensor's measured cloud, then reports each model's accuracy the day before, the morning
+  of and the afternoon of. See its README.
 
 ## First run
 

@@ -20,7 +20,7 @@ static String esc(const String& s) {
   String o; o.reserve(s.length() + 8);
   for (char c : s) {
     switch (c) { case '&': o += "&amp;"; break; case '<': o += "&lt;"; break; case '>': o += "&gt;"; break;
-                 case '"': o += "&quot;"; break; default: o += c; }
+                 case '"': o += "&quot;"; break; case '\'': o += "&#39;"; break; default: o += c; }
   }
   return o;
 }
@@ -32,56 +32,131 @@ static bool authOk() {
   return false;
 }
 
+// Shared stylesheet. Tokens and components follow the ESP32 web UI style guide used by the ROR controller and
+// SkyConditions_90640 (WEB_UI_STYLE_GUIDE.md there), so the observatory's devices look like one family.
 static const char CSS[] PROGMEM = R"CSS(
-:root{color-scheme:dark;--bg:#070a12;--panel:#0e1320;--line:#232c44;--fg:#e2e8f2;--muted:#94a0b8;--accent:#6fb6ff;--warn:#ffb43d}
-*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.5 system-ui,-apple-system,Segoe UI,sans-serif;padding:20px max(16px,env(safe-area-inset-left))}
-main{max-width:720px;margin:0 auto;display:grid;gap:18px}h1{font-size:1.5rem;margin:0}h2{font-size:1.05rem;margin:0 0 10px}
-.status{color:var(--muted);font-size:.9rem}section{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:16px 18px}
-label{display:grid;gap:4px;align-content:start;font-size:.88rem;color:var(--muted)}
-.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:14px 16px;align-items:start}
-input,select{font:inherit;color:var(--fg);background:#0a0f1a;border:1px solid var(--line);border-radius:8px;padding:0 10px;width:100%;height:40px;margin:0}
-input[type=number]{-moz-appearance:textfield}input::-webkit-inner-spin-button{opacity:.5}
-input:focus,select:focus{outline:2px solid var(--accent);outline-offset:-1px}.hint{font-size:.8rem;color:var(--muted)}
-.row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}button,.btn{font:inherit;background:#1b2742;color:var(--fg);border:1px solid var(--line);border-radius:8px;padding:8px 14px;cursor:pointer;text-decoration:none}
-button.primary{background:var(--accent);color:#04101f;border-color:var(--accent);font-weight:600}button.warn{border-color:var(--warn);color:var(--warn)}
-.rigrow{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.4fr) minmax(0,1.4fr) auto;gap:8px 10px;align-items:center;margin-bottom:8px}
-.righead{font-size:.88rem;color:var(--muted);margin-bottom:4px}
-@media(max-width:620px){.rigrow{grid-template-columns:minmax(0,1fr) auto}.rigrow input:nth-child(1),.rigrow input:nth-child(2){grid-column:1/-1}.righead{display:none}.rigrow{padding-bottom:8px;border-bottom:1px solid var(--line)}}
-.check{display:flex;gap:8px;align-items:center;color:var(--fg);min-height:40px}.check input{width:18px;height:18px}table{border-collapse:collapse;font-size:.9rem}td{padding:2px 14px 2px 0}td:first-child{color:var(--muted)}
+:root{color-scheme:dark}
+*{box-sizing:border-box}
+body{font-family:Arial,sans-serif;background:#1a1a2e;color:#e0e0e0;max-width:1040px;margin:20px auto;padding:0 16px}
+h1,h2{color:#a0c4ff}h1{margin:0 0 4px}h2{margin:0 0 14px;font-size:1.3em}h3{color:#81c784;margin:22px 0 10px;font-size:1.05em}
+.page-sub{margin:0 0 14px;color:#8899aa;font-size:.9em}
+a{color:#74b9ff;text-decoration:none}a:hover{color:#a0c4ff;text-decoration:underline}code{color:#a0c4ff}
+.card{background:#16213e;border-radius:8px;padding:20px;margin-bottom:16px;box-shadow:0 2px 8px rgba(0,0,0,.4)}
+.nav{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px}
+.nav a{background:#0f3460;color:#e0e0e0;padding:8px 14px;border-radius:4px}
+.nav a:hover{background:#16213e;color:#e0e0e0;text-decoration:none}
+.nav a.warn{background:#7f4f00}.nav a.warn:hover{background:#a06200}
+.status-card{padding:10px 16px}.status-bar{display:flex;flex-wrap:wrap;gap:6px 20px;font-size:.9em;align-items:center}
+.status-label{color:#8899aa}.status-error{color:#e57373;margin-top:6px;font-size:.9em}
+table{border-collapse:collapse;width:100%;max-width:720px}table,th,td{border:1px solid #2d3561}
+th,td{padding:8px;text-align:left}th{background:#0f3460;width:40%;font-weight:normal}
+button,.button{display:inline-block;background:#74b9ff;color:#1a1a2e;border:none;border-radius:4px;padding:8px 16px;font-size:.95em;font-weight:bold;font-family:inherit;cursor:pointer}
+button:hover,.button:hover{background:#a0c4ff;color:#1a1a2e;text-decoration:none}
+button:disabled{opacity:.5;cursor:default}
+.button-danger,.button-danger:hover{background:#e57373}.button-danger:hover{filter:brightness(1.15)}
+.button-row{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-top:16px}
+.row{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+input[type=text],input[type=password],input[type=number],input[type=email],select{display:block;width:100%;max-width:420px;background:#0f3460;color:#e0e0e0;border:1px solid #2d3561;border-radius:4px;padding:6px 8px;font-size:.95em;font-family:inherit}
+input[type=number]{max-width:200px}
+input:focus,select:focus{outline:2px solid #74b9ff;outline-offset:-1px}
+.field{margin-bottom:16px}.field-label{display:block;font-weight:bold;margin-bottom:4px}
+.field small,.note{display:block;margin-top:4px;color:#b0b0b0;font-size:.85em;max-width:680px;line-height:1.4}
+.note{margin:0 0 16px}.warn-text{color:#ffb74d}
+.field-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:0 24px;max-width:860px}
+.field-grid.tight{grid-template-columns:repeat(auto-fit,minmax(120px,150px))}
+.saved-banner,.alert-banner{background:#16213e;border-left:4px solid #81c784;color:#81c784;padding:10px 16px;border-radius:4px;margin-bottom:16px;font-weight:bold}
+.alert-banner{border-left-color:#ffb74d;color:#ffb74d}
+.tabs{display:flex;flex-wrap:wrap;gap:4px;border-bottom:2px solid #0f3460;margin-bottom:16px}
+.tabs button{margin:0;border-radius:6px 6px 0 0;background:#16213e;color:#b0b0b0;padding:10px 14px;font-weight:bold}
+.tabs button:hover{background:#0f3460;color:#b0b0b0}
+.tabs button.active{background:#0f3460;color:#a0c4ff}
+.tab{display:none}.tab.active{display:block}
+.switch-container{display:flex;align-items:center;gap:10px;justify-content:flex-start;cursor:pointer;margin-bottom:16px}
+.switch{position:relative;display:inline-block;width:46px;height:24px;flex:0 0 auto}
+.switch input{opacity:0;width:0;height:0}
+.slider{position:absolute;inset:0;background:#2d3561;border-radius:24px;transition:.2s}
+.slider:before{content:'';position:absolute;width:18px;height:18px;left:3px;bottom:3px;background:#e0e0e0;border-radius:50%;transition:.2s}
+input:checked+.slider{background:#81c784}input.danger:checked+.slider{background:#e57373}
+input:checked+.slider:before{transform:translateX(22px)}
+input:focus-visible+.slider{outline:2px solid #74b9ff;outline-offset:2px}
+.switch-label{font-weight:bold}
+.rigrow{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.4fr) minmax(0,1.4fr) auto;gap:8px 10px;align-items:center;margin-bottom:8px;max-width:860px}
+.rigrow input[type=text]{max-width:none}.righead{font-weight:bold;font-size:.9em}
+@media(max-width:620px){.rigrow{grid-template-columns:minmax(0,1fr) auto}.rigrow input:nth-child(1),.rigrow input:nth-child(2){grid-column:1/-1}.righead{display:none}.rigrow{padding-bottom:8px;border-bottom:1px solid #2d3561}}
 )CSS";
 
 static String opt(int v, int cur, const char* text) {
   return "<option value='" + String(v) + "'" + (v == cur ? " selected" : "") + ">" + text + "</option>";
 }
 
+// ---------- form pieces ----------
+static String field(const String& label, const String& input, const String& hint = "") {
+  String s = "<div class='field'><label><span class='field-label'>" + label + "</span>" + input + "</label>";
+  if (hint.length()) s += "<small>" + hint + "</small>";
+  return s + "</div>";
+}
+static String num(const char* name, int v, int lo, int hi) {
+  return "<input type='number' name='" + String(name) + "' min='" + String(lo) + "' max='" + String(hi) + "' value='" + String(v) + "'>";
+}
+static const char* NOAUTO = " autocapitalize='none' autocorrect='off' autocomplete='off' spellcheck='false'";
+static String txt(const char* name, const String& v, const char* extra = "") {
+  return "<input type='text' name='" + String(name) + "' value='" + esc(v) + "'" + extra + ">";
+}
+// Toggle switch. With state, the label reads "Label: Enabled/Disabled"; without, it is an action ("Remove ... when saving").
+static String toggle(const char* name, const char* label, bool on, bool danger = false, bool state = true) {
+  String s = "<label class='switch-container'><span class='switch'><input type='checkbox' name='" + String(name) + "' value='1'";
+  if (danger) s += " class='danger'";
+  if (on) s += " checked";
+  s += "><span class='slider'></span></span><span class='switch-label'>" + String(label);
+  if (state) s += String(": <span class='sw-state'>") + (on ? "Enabled" : "Disabled") + "</span>";
+  return s + "</span></label>";
+}
+
+// <head>, title, version line, nav and status bar: the same on every page.
+static String pageStart(const char* title, const char* h1) {
+  String h; h.reserve(7000);
+  h += F("<!doctype html><html lang='en'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'><title>");
+  h += title;
+  h += F("</title><style>");
+  h += FPSTR(CSS);
+  h += F("</style></head><body><h1>");
+  h += h1;
+  h += F("</h1><p class='page-sub'>Version: " FIRMWARE_VERSION " &middot; " BOARD_NAME " &middot; ");
+  h += esc(cfg.hostname);
+  h += F("</p><div class='nav'><a href='/'>Settings</a><a href='/firmware' class='warn'>Update</a></div>"
+         "<div class='card status-card'><div class='status-bar'>");
+  String items = hooks.statusLine(), problem;
+  int p = 0;
+  while (p < (int)items.length()) {
+    int e = items.indexOf('\n', p); if (e < 0) e = items.length();
+    String line = items.substring(p, e); p = e + 1;
+    int t = line.indexOf('\t'); if (t < 0) continue;
+    String label = line.substring(0, t), value = line.substring(t + 1);
+    if (label == "Problem") { problem = value; continue; }
+    h += "<span><span class='status-label'>" + esc(label) + "</span> <strong>" + esc(value) + "</strong></span>";
+  }
+  if (WiFi.isConnected()) h += "<span><span class='status-label'>Wi-Fi</span> <strong>" + String(WiFi.RSSI()) + " dBm</strong></span>";
+  h += F("</div>");
+  if (problem.length()) h += "<div class='status-error'>" + esc(problem) + "</div>";
+  h += F("</div>");
+  return h;
+}
+
+// ---------- settings page ----------
+// Tabs, as on the ROR and SkyConditions setup pages. All tabs are in the page at once (switching is instant);
+// the open tab is remembered (URL hash, then localStorage). Everything but Wi-Fi and the maintenance buttons is
+// one form, so Save settings saves every tab. The page is sent a tab at a time rather than built as one String.
+static const char* const TAB_IDS[]   = {"forecast", "location", "display", "weather", "observatory", "notifications", "device", "wifi"};
+static const char* const TAB_NAMES[] = {"Forecast", "Location", "Display", "Weather", "Observatory", "Notifications", "Device", "Wi-Fi"};
+
+static String tabOpen(const char* id) { return "<div class='tab' data-tab='" + String(id) + "'>"; }
+
 static void handleRoot() {
   if (!authOk()) return;
-  String h; h.reserve(9000);
-  h += F("<!doctype html><html lang='en'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'><title>SkyDisplay settings</title><style>");
-  h += FPSTR(CSS);
-  h += F("</style></head><body><main><header><h1>SkyDisplay</h1><div class='status'>");
-  h += esc(hooks.statusLine());
-  h += F("</div></header>");
-  if (server.hasArg("saved")) h += F("<section><b>Saved.</b> Changes are applied now.</section>");
-  if (server.hasArg("po")) {  // result of linking or unlinking the notifications screen
-    String m = server.arg("po");
-    bool ok = m == "linked" || m == "unlinked" || m == "cleared";
-    h += "<section" + String(ok ? "" : " style='border-color:var(--warn)'") + "><b>Notifications:</b> ";
-    if (m == "linked") h += F("this display is now a device on your Pushover account. Turn on the screen below if it isn't.");
-    else if (m == "unlinked") h += F("unlinked. The device stays listed in your Pushover account until you delete it there.");
-    else if (m == "cleared") h += F("stored messages cleared.");
-    else if (m == "2fa") h += F("your account uses two-factor login. Enter the code from your authenticator app with your email and password, then link again.");
-    else h += esc(m);
-    h += F("</section>");
-  }
-
-  h += F("<form method='post' action='/save'><section><h2>Clear Sky Chart</h2><div class='grid'>"
-         "<label style='grid-column:1/-1'>Chart ID or chart page URL<input name='chartUrl' autocapitalize='none' autocorrect='off' autocomplete='off' spellcheck='false' value='");
-  h += esc(cfg.chartUrl);
-  h += F("'><span class='hint'>The ID from your Dark Dragons chart link, e.g. abcde from https://cds.darkdragonsastro.com/g/abcde.html. A full link works too.</span></label>"
-         "<label>Check every (minutes)<input type='number' min='10' max='240' name='poll' value='");
-  h += String(cfg.pollMinutes);
-  h += F("'></label></div></section>");
+  server.setContentLength(CONTENT_LENGTH_UNKNOWN);
+  server.send(200, "text/html", "");
+  String h = pageStart("SkyDisplay settings", "SkyDisplay");
+  auto flush = [&] { server.sendContent(h); h = ""; };
 
   // Coming back from the HTTPS location page: ?lat=&lon=&acc= pre-fills the fields (saved only on Save).
   bool fromPhone = false; double pLat = 0, pLon = 0; int pAcc = -1;
@@ -90,121 +165,158 @@ static void handleRoot() {
     pAcc = server.hasArg("acc") ? server.arg("acc").toInt() : -1;
     fromPhone = pLat >= -90 && pLat <= 90 && pLon >= -180 && pLon <= 180 && !(pLat == 0 && pLon == 0);
   }
-  h += F("<section><h2>Location and time</h2>");
+  const char* forceTab = fromPhone ? "location" : server.hasArg("po") ? "notifications" : "";
+
+  if (server.hasArg("saved")) h += F("<div class='saved-banner'>Settings saved. Changes are applied now.</div>");
+  if (server.hasArg("po")) {  // result of linking or unlinking the notifications screen
+    String m = server.arg("po");
+    bool ok = m == "linked" || m == "unlinked" || m == "cleared";
+    h += ok ? F("<div class='saved-banner'>Notifications: ") : F("<div class='alert-banner'>Notifications: ");
+    if (m == "linked") h += F("this display is now a device on your Pushover account. Turn on the screen below if it isn't.");
+    else if (m == "unlinked") h += F("unlinked. The device stays listed in your Pushover account until you delete it there.");
+    else if (m == "cleared") h += F("stored messages cleared.");
+    else if (m == "2fa") h += F("your account uses two-factor login. Enter the code from your authenticator app with your email and password, then link again.");
+    else h += esc(m);
+    h += F("</div>");
+  }
+  h += F("<div class='tabs'>");
+  for (int i = 0; i < (int)(sizeof TAB_IDS / sizeof TAB_IDS[0]); i++)
+    h += "<button type='button' data-tab='" + String(TAB_IDS[i]) + "'>" + TAB_NAMES[i] + "</button>";
+  h += F("</div><form id='cfg' method='post' action='/save'><input type='hidden' name='tab' id='f-tab' value='forecast'>");
+  flush();
+
+  // ---- Forecast: chart and scoring ----
+  h += tabOpen("forecast");
+  h += F("<div class='card'><h2>Clear Sky Chart</h2>");
+  h += field("Chart ID or chart page URL", txt("chartUrl", cfg.chartUrl, NOAUTO),
+             "The ID from your Dark Dragons chart link, e.g. abcde from https://cds.darkdragonsastro.com/g/abcde.html. A full link works too.");
+  h += field("Check every (minutes)", num("poll", cfg.pollMinutes, 10, 240));
+  h += F("</div><div class='card'><h2>Scoring</h2><p class='note'>Tonight and Tomorrow are rated for deep-sky imaging over the dark hours"
+         " (after astronomical twilight, moonlit or not). GO needs a run of good hours. MAYBE: a run of 2 or more good hours,"
+         " 4 or more good-or-fair hours (fair: up to 40% cloud, transparency below average or better), or one model on its own"
+         " showing a clear stretch (below). NO: anything less.</p><div class='field-grid'>");
+  h += field("Good hour: cloud up to (%)", num("goodCloud", cfg.goodMaxCloud, 0, 60));
+  h += field("Good hour: transparency at least", "<select name='goodTrans'>" + opt(2, cfg.goodMinTrans, "Below average") + opt(3, cfg.goodMinTrans, "Average")
+             + opt(4, cfg.goodMinTrans, "Above average") + opt(5, cfg.goodMinTrans, "Transparent") + "</select>");
+  h += field("GO needs this many good hours in a row", num("goHours", cfg.goMinHours, 1, 12));
+  h += F("</div><h3>Cloud models</h3><p class='note'>Each hour's cloud is the weighted average of the models that have data for it"
+         " (HRRR stops after about two days; the others then share its weight). Weights are relative: 5, 5, 5 and 1, 1, 1 are the same;"
+         " 10, 5, 5 counts RDPS as much as the other two together; 0 leaves a model out.</p><div class='field-grid tight'>");
+  h += field("RDPS (Canada)", num("wRdps", cfg.wRdps, 0, 10));
+  h += field("ECMWF (Europe)", num("wEcmwf", cfg.wEcmwf, 0, 10));
+  h += field("HRRR (US)", num("wHrrr", cfg.wHrrr, 0, 10));
+  h += F("</div><p class='note' id='wShare'></p>");
+  h += field("One model alone: good hours in a row for MAYBE", num("loneHours", cfg.loneHours, 0, 12),
+             "When the average rates a night NO but one model on its own shows this many good hours in a row, the night is MAYBE"
+             " and the tile names the model (e.g. &quot;Clear 23&ndash;08&quot;, &quot;RDPS only, 9h&quot;). A model weighted"
+             " below the heaviest needs proportionally more hours: half the weight, twice the hours. 0 = off.");
+  h += F("</div></div>"
+         "<script>(()=>{const n=['wRdps','wEcmwf','wHrrr'].map(k=>document.querySelector(\"[name='\"+k+\"']\")),o=document.getElementById('wShare');"
+         "const u=()=>{const v=n.map(e=>Math.max(0,+e.value||0)),t=v[0]+v[1]+v[2];"
+         "o.textContent=t?'Share of each hour while all three have data: RDPS '+Math.round(100*v[0]/t)+'%, ECMWF '+Math.round(100*v[1]/t)+'%, HRRR '+Math.round(100*v[2]/t)+'%.'"
+         ":'All weights are 0: the models count equally.';};n.forEach(e=>e.addEventListener('input',u));u();})();</script>");
+  flush();
+
+  // ---- Location and time ----
+  h += tabOpen("location");
+  h += F("<div class='card'><h2>Location</h2>");
   if (fromPhone) {
-    h += "<p class='hint' style='color:var(--warn);margin:0 0 10px'>Filled in from your phone";
+    h += "<p class='note warn-text'>Filled in from your phone";
     if (pAcc >= 0) h += " (accurate to about " + String(pAcc) + " m)";
     h += F(". Press Save settings to keep it.</p>");
   }
-  h += F("<div class='grid'><label>Latitude<input name='lat' inputmode='decimal' value='");
-  h += fromPhone ? String(pLat, 5) : (cfg.lat != 0 ? String(cfg.lat, 5) : "");
-  h += F("'></label><label>Longitude<input name='lon' inputmode='decimal' value='");
-  h += fromPhone ? String(pLon, 5) : (cfg.lon != 0 ? String(cfg.lon, 5) : "");
-  h += F("'><span class='hint'>Leave both blank to use the chart's location.</span></label>"
-         "<div class='row' style='grid-column:1/-1'><a class='btn' id='locBtn' href='/locate'>Use my location</a>"
-         "<span class='hint'>Opens a secure page that asks your phone for its location. Expect a one-time"
-         " &quot;not private&quot; warning (the display's own certificate); continue past it.</span></div>"
-         "<script>document.getElementById('locBtn').href='https://'+location.hostname+'/locate';</script>"
-         "<label>Time zone (POSIX)<input name='tz' list='tzs' value='");
-  h += esc(cfg.tz);
-  h += F("'><datalist id='tzs'><option value='&lt;-06&gt;6'>UTC-6 all year, no DST</option><option value='UTC0'>UTC</option>"
-         "<option value='MST7MDT,M3.2.0,M11.1.0'>Mountain, with DST</option><option value='MST7'>Mountain standard, no DST</option>"
-         "<option value='CST6CDT,M3.2.0,M11.1.0'>Central, with DST</option><option value='PST8PDT,M3.2.0,M11.1.0'>Pacific, with DST</option>"
-         "<option value='EST5EDT,M3.2.0,M11.1.0'>Eastern, with DST</option></datalist></label>"
-         "<label>NTP server<input name='ntp1' value='");
-  h += esc(cfg.ntp1);
-  h += F("'></label><label>NTP fallback (optional)<input name='ntp2' value='");
-  h += esc(cfg.ntp2);
-  h += F("'></label><label>Re-sync clock every (hours)<input type='number' min='1' max='24' name='ntpHours' value='");
-  h += String(cfg.ntpHours);
-  h += F("'><span class='hint'>The status screen turns amber if no sync succeeds for 12 hours.</span></label></div></section>");
+  h += F("<div class='field-grid'>");
+  h += field("Latitude", "<input type='text' name='lat' inputmode='decimal' value='" + (fromPhone ? String(pLat, 5) : (cfg.lat != 0 ? String(cfg.lat, 5) : String())) + "'>");
+  h += field("Longitude", "<input type='text' name='lon' inputmode='decimal' value='" + (fromPhone ? String(pLon, 5) : (cfg.lon != 0 ? String(cfg.lon, 5) : String())) + "'>",
+             "Leave both blank to use the chart's location.");
+  h += F("</div><div class='row'><a class='button' id='locBtn' href='/locate'>Use my location</a></div>"
+         "<small class='note' style='margin-top:6px'>Opens a secure page that asks your phone for its location. Expect a one-time"
+         " &quot;not private&quot; warning (the display's own certificate); continue past it.</small>"
+         "<script>document.getElementById('locBtn').href='https://'+location.hostname+'/locate';</script></div>"
+         "<div class='card'><h2>Time</h2>");
+  h += field("Time zone (POSIX)", "<input type='text' name='tz' list='tzs' value='" + esc(cfg.tz) + "'>"
+             "<datalist id='tzs'><option value='&lt;-06&gt;6'>UTC-6 all year, no DST</option><option value='UTC0'>UTC</option>"
+             "<option value='MST7MDT,M3.2.0,M11.1.0'>Mountain, with DST</option><option value='MST7'>Mountain standard, no DST</option>"
+             "<option value='CST6CDT,M3.2.0,M11.1.0'>Central, with DST</option><option value='PST8PDT,M3.2.0,M11.1.0'>Pacific, with DST</option>"
+             "<option value='EST5EDT,M3.2.0,M11.1.0'>Eastern, with DST</option></datalist>");
+  h += F("<div class='field-grid'>");
+  h += field("NTP server", txt("ntp1", cfg.ntp1, NOAUTO));
+  h += field("NTP fallback (optional)", txt("ntp2", cfg.ntp2, NOAUTO));
+  h += F("</div>");
+  h += field("Re-sync clock every (hours)", num("ntpHours", cfg.ntpHours, 1, 24), "The status screen turns amber if no sync succeeds for 12 hours.");
+  h += F("</div></div>");
+  flush();
 
-  h += F("<section><h2>Display</h2><div class='grid'><label>Brightness (1-255)<input type='number' min='1' max='255' name='bright' value='");
-  h += String(cfg.brightness);
-  h += F("'></label><label>Dim brightness (1-255)<input type='number' min='1' max='255' name='dimBright' value='");
-  h += String(cfg.dimBrightness);
-  h += F("'><span class='hint'>Used when idle, at night, and when you tap the screen.</span></label><label>When idle<select name='idleMode'>");
-  h += opt(0, cfg.idleMode, "Stay on") + opt(1, cfg.idleMode, "Dim") + opt(2, cfg.idleMode, "Turn screen off");
-  h += F("</select></label><label>Idle after (minutes)<input type='number' min='1' max='600' name='idleMin' value='");
-  h += String(cfg.idleMinutes);
-  h += F("'><span class='hint'>Touch the screen to wake it.</span></label>"
-         "<label class='check' style='grid-column:1/-1'><input type='checkbox' name='nightDim' value='1'");
-  if (cfg.nightDim) h += F(" checked");
-  h += F("> Dim automatically at night</label><label>Night starts (hour)<input type='number' min='0' max='23' name='nightFrom' value='");
-  h += String(cfg.nightFrom);
-  h += F("'></label><label>Night ends (hour)<input type='number' min='0' max='23' name='nightTo' value='");
-  h += String(cfg.nightTo);
-  h += F("'></label><label>Footer rotation (seconds)<input type='number' min='2' max='30' name='footSec' value='");
-  h += String(cfg.footerSeconds);
-  h += F("'></label><label>Start-up screen<select name='startScr'>");
-  h += opt(0, cfg.startScreen, "Clear Dark Sky") + opt(1, cfg.startScreen, "Weather") + opt(3, cfg.startScreen, "Observatory") + opt(4, cfg.startScreen, "Notifications") + opt(2, cfg.startScreen, "Status");
-  h += F("</select></label><label>Return to it after (minutes)<input type='number' min='0' max='120' name='returnMin' value='");
-  h += String(cfg.returnMinutes);
-  h += F("'><span class='hint'>Other screens go back to the start-up screen after this long untouched. 0 = stay put."
-         " An unacknowledged emergency notification always stays on screen.</span></label></div></section>");
+  // ---- Display ----
+  h += tabOpen("display");
+  h += F("<div class='card'><h2>Brightness</h2><div class='field-grid'>");
+  h += field("Brightness (1-255)", num("bright", cfg.brightness, 1, 255));
+  h += field("Dim brightness (1-255)", num("dimBright", cfg.dimBrightness, 1, 255), "Used when idle, at night, and when you tap the screen.");
+  h += field("When idle", "<select name='idleMode'>" + opt(0, cfg.idleMode, "Stay on") + opt(1, cfg.idleMode, "Dim") + opt(2, cfg.idleMode, "Turn screen off") + "</select>");
+  h += field("Idle after (minutes)", num("idleMin", cfg.idleMinutes, 1, 600), "Touch the screen to wake it.");
+  h += F("</div><h3>Night</h3>");
+  h += toggle("nightDim", "Dim automatically at night", cfg.nightDim);
+  h += F("<div class='field-grid'>");
+  h += field("Night starts (hour)", num("nightFrom", cfg.nightFrom, 0, 23));
+  h += field("Night ends (hour)", num("nightTo", cfg.nightTo, 0, 23));
+  h += F("</div></div><div class='card'><h2>Screens</h2><div class='field-grid'>");
+  h += field("Start-up screen", "<select name='startScr'>" + opt(0, cfg.startScreen, "Clear Dark Sky") + opt(1, cfg.startScreen, "Weather")
+             + opt(3, cfg.startScreen, "Observatory") + opt(4, cfg.startScreen, "Notifications") + opt(2, cfg.startScreen, "Status") + "</select>");
+  h += field("Return to it after (minutes)", num("returnMin", cfg.returnMinutes, 0, 120),
+             "Other screens go back to the start-up screen after this long untouched. 0 = stay put. An unacknowledged emergency notification always stays on screen.");
+  h += field("Footer rotation (seconds)", num("footSec", cfg.footerSeconds, 2, 30));
+  h += F("</div></div></div>");
+  flush();
 
-  h += F("<section><h2>Scoring</h2><div class='grid'><label>Good hour: cloud up to (%)<input type='number' min='0' max='60' name='goodCloud' value='");
-  h += String(cfg.goodMaxCloud);
-  h += F("'></label><label>Good hour: transparency at least<select name='goodTrans'>");
-  h += opt(2, cfg.goodMinTrans, "Below average") + opt(3, cfg.goodMinTrans, "Average") + opt(4, cfg.goodMinTrans, "Above average") + opt(5, cfg.goodMinTrans, "Transparent");
-  h += F("</select></label><label>GO needs this many good hours in a row<input type='number' min='1' max='12' name='goHours' value='");
-  h += String(cfg.goMinHours);
-  h += F("'></label></div></section>");
+  // ---- Weather ----
+  h += tabOpen("weather");
+  h += F("<div class='card'><h2>Weather</h2>");
+  h += field("EcoWitt gateway (optional)", txt("ecowitt", cfg.ecowittHost, NOAUTO),
+             "Address of an EcoWitt gateway (e.g. GW1100, GW2000, GW3000) on this network. When set, current conditions come from it every minute,"
+             " with no Weather Underground calls; the forecast still comes from Weather Underground.");
+  h += field("Weather Underground station ID", txt("wuStation", cfg.wuStation, " autocapitalize='characters'"),
+             "Your personal weather station ID, e.g. KCASANFR123. Used for current conditions when there's no EcoWitt gateway, and once at start-up to fill in the 24-hour trace.");
+  String ph = cfg.wuKey.length() >= 4 ? "(set, ends in " + esc(cfg.wuKey.substring(cfg.wuKey.length() - 4)) + ")" : String("(not set)");
+  h += field("API key", "<input type='password' name='wuKey' autocomplete='off' placeholder='" + ph + "'>",
+             "From your Weather Underground account, under API Keys; needed for the forecast. Leave blank to keep the current key."
+             " Each display uses about 24 calls a day with EcoWitt, about 170 without (the free limit is 1,500 a day per key).");
+  h += toggle("clearWuKey", "Remove the API key when saving", false, true, false);
+  h += F("</div></div>");
+  flush();
 
-  h += F("<section><h2>Weather</h2><div class='grid'>"
-         "<label style='grid-column:1/-1'>EcoWitt gateway (optional)<input name='ecowitt' autocapitalize='none' autocorrect='off' spellcheck='false' value='");
-  h += esc(cfg.ecowittHost);
-  h += F("'><span class='hint'>Address of an EcoWitt gateway (e.g. GW1100, GW2000, GW3000) on this network. When set, current conditions"
-         " come from it every minute, with no Weather Underground calls; the forecast still comes from Weather Underground.</span></label>"
-         "<label>Weather Underground station ID<input name='wuStation' autocapitalize='characters' value='");
-  h += esc(cfg.wuStation);
-  h += F("'><span class='hint'>Your personal weather station ID, e.g. KCASANFR123. Used for current conditions when there's no EcoWitt"
-         " gateway, and once at start-up to fill in the 24-hour trace.</span></label>"
-         "<label>API key<input type='password' name='wuKey' autocomplete='off' placeholder='");
-  if (cfg.wuKey.length() >= 4) h += "(set, ends in " + esc(cfg.wuKey.substring(cfg.wuKey.length() - 4)) + ")";
-  else h += F("(not set)");
-  h += F("'><span class='hint'>From your Weather Underground account, under API Keys; needed for the forecast. Leave blank to keep the current key."
-         " Each display uses about 24 calls a day with EcoWitt, about 170 without (the free limit is 1,500 a day per key).</span></label>"
-         "<label class='check'><input type='checkbox' name='clearWuKey' value='1'> Remove the API key</label>"
-         "</div></section>");
-
-  // ---- observatory ----
-  h += F("<section><h2>Observatory</h2><div class='grid'><label class='check' style='grid-column:1/-1'><input type='checkbox' name='obsEn' value='1'");
-  if (cfg.obsEnabled) h += F(" checked");
-  h += F("> Show the observatory screen</label>"
-         "<p class='hint' style='grid-column:1/-1;margin:0'>ASCOM Alpaca devices: write <code>host</code>, <code>host:port</code> or <code>host:port/device</code>"
-         " (port 11111 and device 0 if left out; https:// for a device behind a proxy). Leave a field blank to leave it off the screen.</p>");
+  // ---- Observatory ----
+  h += tabOpen("observatory");
+  h += F("<div class='card'><h2>Observatory</h2>");
+  h += toggle("obsEn", "Observatory screen", cfg.obsEnabled);
+  h += F("<p class='note'>ASCOM Alpaca devices: write <code>host</code>, <code>host:port</code> or <code>host:port/device</code>"
+         " (port 11111 and device 0 if left out; https:// for a device behind a proxy). Leave a field blank to leave it off the screen.</p><div class='field-grid'>");
   struct { const char* name; const char* label; const String* val; const char* hint; } dev[] = {
     {"oRoof", "Roof (Alpaca Dome)", &cfg.obsRoof, ""},
     {"oSafe", "Safety verdict (Alpaca SafetyMonitor)", &cfg.obsSafety, "When it reports unsafe, Llama Watch's reason is shown too."},
     {"oRain", "Rain sensor", &cfg.obsRain, "An Alpaca SafetyMonitor, or udp to use a sensor's UDP safety broadcast (udp:name picks one)."},
     {"oSky", "Sky conditions (Alpaca ObservingConditions)", &cfg.obsSky, "Cloud cover, SQM, sky brightness and sky temperature."}};
-  for (auto& d : dev) {
-    h += "<label>" + String(d.label) + "<input name='" + d.name + "' id='" + d.name + "' autocapitalize='none' autocorrect='off' spellcheck='false' value='" + esc(*d.val) + "'>";
-    if (*d.hint) h += "<span class='hint'>" + String(d.hint) + "</span>";
-    h += "</label>";
-  }
-  h += F("<div style='grid-column:1/-1'><div class='row'><button type='button' id='findBtn'>Find Alpaca devices</button>"
-         "<span class='hint' id='findMsg'>Searches this network (takes a few seconds).</span></div><div id='found' style='margin-top:8px'></div></div>"
-         "<p class='hint' style='grid-column:1/-1;margin:0'>Mount park sensors and safety sensors that broadcast on UDP port 23435 (Dark Dragons format) appear by themselves."
+  for (auto& d : dev)
+    h += field(d.label, "<input type='text' name='" + String(d.name) + "' id='" + d.name + "'" + NOAUTO + " value='" + esc(*d.val) + "'>", d.hint);
+  h += F("</div><div class='row'><button type='button' id='findBtn'>Find Alpaca devices</button>"
+         "<span class='note' style='margin:0' id='findMsg'>Searches this network (takes a few seconds).</span></div><div id='found' style='margin-top:8px'></div></div>"
+         "<div class='card'><h2>Rigs</h2><p class='note'>Mount park sensors and safety sensors that broadcast on UDP port 23435 (Dark Dragons format) appear by themselves."
          " Rigs use NINA's Advanced API plugin: <code>host</code> or <code>host:port</code> (port 1888 if left out)."
          " A rig's park sensor is optional: the name of the sensor on its pier, as heard on the UDP broadcast (suggested as you type"
          " once heard), or an Alpaca Switch address (<code>host:port</code> or <code>host:port/device</code>; add <code>#N</code>"
          " for a switch other than 0; on means parked).</p>");
-  // Rigs: one row each (name, NINA address, Remove), plus Add rig. Rows are renumbered rN0/rH0... before saving.
-  h += F("<div style='grid-column:1/-1'><h3 style='font-size:.95rem;margin:4px 0 8px'>Rigs</h3>"
-         "<div class='rigrow righead'><span>Name</span><span>NINA address</span><span>Park sensor (optional)</span><span></span></div><div id='rigs'>");
-  const char* ROW_A = "<div class='rigrow'><input aria-label='Rig name' placeholder='e.g. East pier' value='";
-  const char* ROW_B = "'><input aria-label='NINA address' placeholder='host or host:port' autocapitalize='none' autocorrect='off' spellcheck='false' value='";
-  const char* ROW_P = "'><input aria-label='Park sensor' list='parkList' placeholder='Sensor name' autocapitalize='none' autocorrect='off' spellcheck='false' value='";
-  const char* ROW_C = "'><button type='button' class='rm'>Remove</button></div>";
+  // Rigs: one row each (name, NINA address, park sensor, Remove), plus Add rig. Rows are renumbered rN0/rH0/rP0... before saving.
+  h += F("<div class='rigrow righead'><span>Name</span><span>NINA address</span><span>Park sensor (optional)</span><span></span></div><div id='rigs'>");
+  const char* ROW_A = "<div class='rigrow'><input type='text' aria-label='Rig name' placeholder='e.g. East pier' value='";
+  const char* ROW_B = "'><input type='text' aria-label='NINA address' placeholder='host or host:port' autocapitalize='none' autocorrect='off' spellcheck='false' value='";
+  const char* ROW_P = "'><input type='text' aria-label='Park sensor' list='parkList' placeholder='Sensor name' autocapitalize='none' autocorrect='off' spellcheck='false' value='";
+  const char* ROW_C = "'><button type='button' class='rm button-danger'>Remove</button></div>";
   int shown = 0;
   for (int i = 0; i < Settings::MAX_RIGS; i++) {
     if (!cfg.rigHost[i].length() && !cfg.rigName[i].length()) continue;
     h += ROW_A + esc(cfg.rigName[i]) + ROW_B + esc(cfg.rigHost[i]) + ROW_P + esc(cfg.rigPark[i]) + ROW_C; shown++;
   }
   if (!shown) h += String(ROW_A) + ROW_B + ROW_P + ROW_C;  // start with one empty row
-  h += F("</div><div class='row'><button type='button' id='addRig'>Add rig</button><span class='hint' id='rigMax'></span></div></div>");
+  h += F("</div><div class='row'><button type='button' id='addRig'>Add rig</button><span class='note' style='margin:0' id='rigMax'></span></div>");
   h += "<template id='rigTpl'>" + String(ROW_A) + ROW_B + ROW_P + ROW_C + "</template>";
   {
     String heard[OBS_MAX_PARK]; int nh = obsHeardParkSensors(heard, OBS_MAX_PARK);
@@ -217,133 +329,162 @@ static void handleRoot() {
        "const full=list.children.length>=MAX;add.disabled=full;note.textContent=full?'Up to '+MAX+' rigs.':'';};"
        "list.addEventListener('click',e=>{if(e.target.classList.contains('rm')){e.target.parentElement.remove();sync();}});"
        "add.addEventListener('click',()=>{list.appendChild(document.getElementById('rigTpl').content.cloneNode(true));sync();list.lastElementChild.querySelector('input').focus();});"
-       "sync();})();</script>";
-  h += F("<label>Show a finished night's run until (hour)<input type='number' min='0' max='23' name='oHold' value='");
-  h += String(cfg.obsHoldHour);
-  h += F("'><span class='hint'>NINA only runs while imaging. After a run the rig shows Finished (or Lost, if NINA stopped mid-sequence) until this hour, then Inactive.</span></label></div></section>"
+       "sync();})();</script><div style='margin-top:16px'>";
+  h += field("Show a finished night's run until (hour)", num("oHold", cfg.obsHoldHour, 0, 23),
+             "NINA only runs while imaging. After a run the rig shows Finished (or Lost, if NINA stopped mid-sequence) until this hour, then Inactive.");
+  h += F("</div></div></div>"
          "<script>document.getElementById('findBtn').addEventListener('click',async()=>{const m=document.getElementById('findMsg'),f=document.getElementById('found');"
          "m.textContent='Searching...';f.innerHTML='';try{const r=await fetch('/alpaca/discover');const l=await r.json();"
          "m.textContent=l.length?l.length+' found. Pick what each one is for, then Save settings.':'None found. Devices on another network or VLAN have to be typed in.';"
          "const use={Dome:[['oRoof','Use as roof']],SafetyMonitor:[['oSafe','Use as safety'],['oRain','Use as rain sensor']],ObservingConditions:[['oSky','Use as sky conditions']]};"
-         "for(const d of l){const row=document.createElement('div');row.className='row';row.style.margin='4px 0';"
+         "for(const d of l){const row=document.createElement('div');row.className='row';row.style.margin='6px 0';"
          "const t=document.createElement('span');t.textContent=d.name+' ('+d.type+') at '+d.addr;row.appendChild(t);"
          "for(const [id,lab] of (use[d.type]||[])){const b=document.createElement('button');b.type='button';b.textContent=lab;"
          "b.onclick=()=>{document.getElementById(id).value=d.addr;b.textContent='Set';};row.appendChild(b);}f.appendChild(row);}}"
          "catch(e){m.textContent='Search failed: '+e;}});</script>");
+  flush();
 
-  // ---- notifications (unofficial Pushover Open Client) ----
+  // ---- Notifications (unofficial Pushover Open Client) ----
   // The link fields belong to a separate form (#poLink, after the main form) through their form= attribute.
   bool poLinked = cfg.poSecret.length() && cfg.poDevice.length();
-  h += F("<section><h2>Notifications</h2><div class='grid'><label class='check' style='grid-column:1/-1'><input type='checkbox' name='poEn' value='1'");
-  if (cfg.poEnabled) h += F(" checked");
-  h += F("> Show the notifications screen</label><label>Monitoring<select name='poMode'>");
+  h += tabOpen("notifications");
+  h += F("<div class='card'><h2>Notifications</h2>");
+  h += toggle("poEn", "Notifications screen", cfg.poEnabled);
+  {
+    String st;
+    { DataGuard g; st = poLinked ? "Linked as <b>" + esc(cfg.poDeviceName) + "</b>, " + esc(poStateText()) : String("Not linked"); }
+    h += "<table style='margin-bottom:16px'><tr><th>Pushover</th><td>" + st + "</td></tr>";
+#if BOARD_HAS_SOUND
+    h += "<tr><th>Buzzer</th><td>" + esc(soundStatus());
+    if (soundReady() && !soundHasVolume()) h += F("<br><small style='color:#b0b0b0'>Volume needs RP2040 firmware v2 (see firmware/IndicatorRP2040).</small>");
+    h += F("</td></tr>");
+#endif
+    h += F("</table>");
+  }
+  h += F("<div class='field-grid'>");
   {
     int mode = !cfg.poListen ? 0 : cfg.poAuto ? 2 : 1;
     char b[40]; snprintf(b, sizeof b, "Auto (off at %02d:00)", cfg.poAutoOff);
-    h += opt(1, mode, "On") + opt(2, mode, b) + opt(0, mode, "Off");
+    String hint = "Off: disconnected from Pushover and silent; messages wait there and arrive quietly when it's back on. Auto: on, then off by itself."
+                  " Also switched with the Monitoring button on the notifications screen (On, Auto, Off).";
+    if (cfg.poListen && cfg.poListenUntil) {
+      time_t u = cfg.poListenUntil; struct tm tmv; localtime_r(&u, &tmv); char ub[40];
+      strftime(ub, sizeof ub, " Now on until %a %H:%M.", &tmv); hint += ub;
+    }
+    h += field("Monitoring", "<select name='poMode'>" + opt(1, mode, "On") + opt(2, mode, b) + opt(0, mode, "Off") + "</select>", hint);
   }
-  h += F("</select><span class='hint'>Off: disconnected from Pushover and silent; messages wait there and arrive quietly when it's"
-         " back on. Auto: on, then off by itself. Also switched with the Monitoring button on the notifications screen"
-         " (On, Auto, Off).");
-  if (cfg.poListen && cfg.poListenUntil) {
-    time_t u = cfg.poListenUntil; struct tm tmv; localtime_r(&u, &tmv); char b[40];
-    strftime(b, sizeof b, " Now on until %a %H:%M.", &tmv); h += b;
-  }
-  h += F("</span></label><label>Auto turns monitoring off at<select name='poAutoOff'>");
-  for (int hr = 0; hr < 24; hr++) { char b[8]; snprintf(b, sizeof b, "%02d:00", hr); h += opt(hr, cfg.poAutoOff, b); }
-  h += F("</select><span class='hint'>The next time this hour comes round after switching to Auto, at least 3 hours later"
-         " (Auto at 21:00 or at 10:30: off at noon the next day). Waits for any emergency to be acknowledged.");
-  h += F("</span></label><label>When a message arrives<select name='poWake'>");
-  h += opt(0, cfg.poWake, "Count it, don't wake the screen") + opt(1, cfg.poWake, "High priority: wake and show it") + opt(2, cfg.poWake, "Always wake and show it");
-  h += F("</select><span class='hint'>Emergency messages stay until you tap to acknowledge them.</span></label><div><span class='hint'>Status</span><div>");
   {
-    DataGuard g;
-    h += poLinked ? "Linked as <b>" + esc(cfg.poDeviceName) + "</b>, " + esc(poStateText()) : String("Not linked");
+    String o;
+    for (int hr = 0; hr < 24; hr++) { char b[8]; snprintf(b, sizeof b, "%02d:00", hr); o += opt(hr, cfg.poAutoOff, b); }
+    h += field("Auto turns monitoring off at", "<select name='poAutoOff'>" + o + "</select>",
+               "The next time this hour comes round after switching to Auto, at least 3 hours later (Auto at 21:00 or at 10:30: off at noon the next day)."
+               " Waits for any emergency to be acknowledged.");
   }
-  h += F("</div></div>");
+  h += field("When a message arrives", "<select name='poWake'>" + opt(0, cfg.poWake, "Count it, don't wake the screen")
+             + opt(1, cfg.poWake, "High priority: wake and show it") + opt(2, cfg.poWake, "Always wake and show it") + "</select>",
+             "Emergency messages stay until you tap to acknowledge them.");
 #if BOARD_HAS_SOUND
-  h += F("<label>Alarm sound for<select name='alLevel'>");
-  h += opt(1, cfg.alarmLevel, "Emergency messages") + opt(2, cfg.alarmLevel, "High priority and emergency") + opt(0, cfg.alarmLevel, "Nothing (silent)");
-  h += F("</select><span class='hint'>Emergency: beep-beep every 3 s until you tap the screen (5 minutes at most). High priority: one short chime.</span></label>"
-         "<label>Sound<select name='sound'>");
+  h += field("Alarm sound for", "<select name='alLevel'>" + opt(1, cfg.alarmLevel, "Emergency messages") + opt(2, cfg.alarmLevel, "High priority and emergency")
+             + opt(0, cfg.alarmLevel, "Nothing (silent)") + "</select>",
+             "Emergency: beep-beep every 3 s until you tap the screen (5 minutes at most). High priority: one short chime.");
   {
     int cur = cfg.soundArmed ? (soundHasVolume() ? cfg.alarmVolume : 3) : 0;
-    if (soundHasVolume()) h += opt(0, cur, "Off") + opt(3, cur, "High") + opt(2, cur, "Medium") + opt(1, cur, "Low");
-    else h += opt(0, cur, "Off") + opt(3, cur, "On");
+    String o = soundHasVolume() ? opt(0, cur, "Off") + opt(3, cur, "High") + opt(2, cur, "Medium") + opt(1, cur, "Low") : opt(0, cur, "Off") + opt(3, cur, "On");
+    h += field("Sound", "<select name='sound'>" + o + "</select>", "Also switched with the Sound button on the notifications screen.");
   }
-  h += F("</select><span class='hint'>Also switched with the Sound button on the notifications screen.</span></label>");
-  h += F("<div><span class='hint'>Buzzer</span><div>");
-  h += esc(soundStatus());
-  if (soundReady() && !soundHasVolume()) h += F("<br><span class='hint'>Volume needs RP2040 firmware v2 (see firmware/IndicatorRP2040).</span>");
-  h += F("</div></div>");
 #endif
+  h += F("</div></div>");
   if (!poLinked) {
     String def; for (char c : cfg.hostname) if (isalnum((uint8_t)c) || c == '-' || c == '_') def += c;
-    h += F("<p class='hint' style='grid-column:1/-1;margin:0'>The display shows messages sent to your <a href='https://pushover.net' style='color:var(--accent)'>Pushover</a>"
+    h += F("<div class='card'><h2>Link to Pushover</h2><p class='note'>The display shows messages sent to your <a href='https://pushover.net'>Pushover</a>"
            " account by registering as a device on it. Pushover licenses this like a desktop client: free for 30 days, then a one-time"
            " Pushover for Desktop licence (from pushover.net) covers it. Your password is used once to log in and is not stored."
-           " SkyDisplay is an unofficial Open Client, not released or supported by Pushover.</p>"
-           "<label>Pushover email<input form='poLink' name='email' type='email' autocomplete='username' autocapitalize='none'></label>"
-           "<label>Password<input form='poLink' name='pass' type='password' autocomplete='current-password'></label>"
-           "<label>Two-factor code (if you use it)<input form='poLink' name='twofa' inputmode='numeric' autocomplete='one-time-code'></label>"
-           "<label>Device name<input form='poLink' name='name' maxlength='25' pattern='[A-Za-z0-9_-]{1,25}' value='");
-    h += esc(def.substring(0, 25));
-    h += F("'><span class='hint'>How the display appears in Pushover; letters, numbers, - and _ only. Send to it by name.</span></label>"
-           "<div class='row' style='grid-column:1/-1'><button type='submit' form='poLink'>Link this display</button>"
-           "<span class='hint'>Takes a few seconds.</span></div>");
+           " SkyDisplay is an unofficial Open Client, not released or supported by Pushover.</p><div class='field-grid'>");
+    h += field("Pushover email", "<input form='poLink' name='email' type='email' autocomplete='username' autocapitalize='none'>");
+    h += field("Password", "<input form='poLink' name='pass' type='password' autocomplete='current-password'>");
+    h += field("Two-factor code (if you use it)", "<input form='poLink' name='twofa' type='text' inputmode='numeric' autocomplete='one-time-code'>");
+    h += field("Device name", "<input form='poLink' name='name' type='text' maxlength='25' pattern='[A-Za-z0-9_-]{1,25}' value='" + esc(def.substring(0, 25)) + "'>",
+               "How the display appears in Pushover; letters, numbers, - and _ only. Send to it by name.");
+    h += F("</div><div class='row'><button type='submit' form='poLink'>Link this display</button><span class='note' style='margin:0'>Takes a few seconds.</span></div></div>");
   } else {
-    h += F("<div class='row' style='grid-column:1/-1'><button type='submit' form='poUnlink' class='warn'>Unlink</button>"
-           "<button type='submit' form='poClear'>Clear stored messages</button></div>");
+    h += F("<div class='card'><h2>Pushover</h2><div class='row'><button type='submit' form='poClear' class='button-danger'>Clear stored messages</button>"
+           "<button type='submit' form='poUnlink' class='button-danger'>Unlink</button></div></div>");
   }
-  h += F("</div></section>");
+  h += F("</div>");
+  flush();
 
-  h += F("<section><h2>Device</h2><div class='grid'><label>Network name (hostname)<input name='host' value='");
-  h += esc(cfg.hostname);
-  h += F("'><span class='hint'>Settings page at http://NAME/ or http://NAME.local after a restart.</span></label>"
-         "<label>Settings page password<input type='password' name='webPass' autocomplete='new-password' placeholder='");
-  h += cfg.webPassword.length() ? "(unchanged)" : "(none)";
-  h += F("'><span class='hint'>User name is admin. Leave blank to keep the current one.</span></label>"
-         "<label class='check'><input type='checkbox' name='clearPass' value='1'> Remove the password</label>"
-         "</div></section><div class='row'><button class='primary' type='submit'>Save settings</button></div></form>"
+  // ---- Device (settings part) ----
+  h += tabOpen("device");
+  h += F("<div class='card'><h2>Device</h2>");
+  h += field("Network name (hostname)", txt("host", cfg.hostname, NOAUTO), "Settings page at http://NAME/ or http://NAME.local after a restart.");
+  h += field("Settings page password", String("<input type='password' name='webPass' autocomplete='new-password' placeholder='") + (cfg.webPassword.length() ? "(unchanged)" : "(none)") + "'>",
+             "User name is admin. Leave blank to keep the current one.");
+  h += toggle("clearPass", "Remove the password when saving", false, true, false);
+  h += F("</div></div>"
+         "<div class='button-row' id='saveRow' style='margin:0 0 16px'><button type='submit'>Save settings</button>"
+         "<span class='note' style='margin:0'>Saves every tab.</span></div></form>"
          "<form id='poLink' method='post' action='/pushover/link'></form><form id='poUnlink' method='post' action='/pushover/unlink'></form>"
          "<form id='poClear' method='post' action='/pushover/clear'></form>");
 
-  h += F("<section><h2>Wi-Fi</h2><table><tr><td>Network</td><td>");
-  h += esc(WiFi.SSID());
-  h += F("</td></tr><tr><td>Signal</td><td>");
-  h += String(WiFi.RSSI()) + " dBm";
-  h += F("</td></tr><tr><td>IP address</td><td>");
-  h += WiFi.localIP().toString();
-  h += F("</td></tr><tr><td>MAC</td><td>");
-  h += WiFi.macAddress();
-  h += F("</td></tr></table><form method='post' action='/wifi' style='margin-top:12px'><div class='grid'>"
-         "<label>New network name<input name='ssid' required></label>"
-         "<label>Password<input type='password' name='pass' autocomplete='off'></label></div>"
-         "<div class='row' style='margin-top:10px'><button type='submit'>Connect to this network</button></div>"
-         "<p class='hint'>If it can't connect, the display opens its setup network (" SETUP_AP_NAME ") so you can try again.</p></form>"
-         "<form method='post' action='/forget'><button class='warn' type='submit'>Forget Wi-Fi and open setup network</button></form></section>");
-
-  h += F("<section><h2>Maintenance</h2><div class='row'>"
+  // ---- Device (maintenance; outside the settings form) ----
+  h += tabOpen("device");
+  h += F("<div class='card'><h2>Maintenance</h2><div class='row'>"
          "<form method='post' action='/check'><button type='submit'>Check chart and weather now</button></form>"
-         "<a class='btn' href='/firmware'>Update firmware</a>"
-         "<form method='post' action='/restart'><button type='submit'>Restart</button></form></div>"
-         "<p class='hint'>Firmware " FIRMWARE_VERSION " for the " BOARD_NAME ".</p></section>"
-         "</main></body></html>");
-  server.send(200, "text/html", h);
+         "<a class='button' href='/firmware'>Update firmware</a>"
+         "<form method='post' action='/restart'><button type='submit' class='button-danger'>Restart</button></form></div></div></div>");
+
+  // ---- Wi-Fi (outside the settings form) ----
+  h += tabOpen("wifi");
+  h += "<div class='card'><h2>Wi-Fi</h2><table><tr><th>Network</th><td>" + esc(WiFi.SSID()) + "</td></tr><tr><th>Signal</th><td>"
+       + String(WiFi.RSSI()) + " dBm</td></tr><tr><th>IP address</th><td>" + WiFi.localIP().toString() + "</td></tr><tr><th>MAC</th><td>"
+       + WiFi.macAddress() + "</td></tr></table></div>";
+  h += F("<div class='card'><h2>Change network</h2><form method='post' action='/wifi'><div class='field-grid'>");
+  h += field("New network name", "<input type='text' name='ssid' required>");
+  h += field("Password", "<input type='password' name='pass' autocomplete='off'>");
+  h += F("</div><div class='row'><button type='submit'>Connect to this network</button></div>"
+         "<small class='note' style='margin-top:8px'>If it can't connect, the display opens its setup network (" SETUP_AP_NAME ") so you can try again.</small></form>"
+         "<form method='post' action='/forget' style='margin-top:16px'><button class='button-danger' type='submit'>Forget Wi-Fi and open setup network</button></form></div></div>");
+
+  // ---- Tabs and toggles ----
+  h += "<script>var FORCE_TAB='" + String(forceTab) + "';</script>";
+  h += F(R"JS(<script>
+(function(){
+  var IDS=[].map.call(document.querySelectorAll('.tabs button'),function(b){return b.getAttribute('data-tab');});
+  var form=document.getElementById('cfg'), saveRow=document.getElementById('saveRow');
+  function showTab(id){
+    if(IDS.indexOf(id)<0) id=IDS[0];
+    var inForm=false;
+    document.querySelectorAll('.tab').forEach(function(t){
+      var on=t.getAttribute('data-tab')===id; t.classList.toggle('active',on); if(on&&form.contains(t)) inForm=true;
+    });
+    document.querySelectorAll('.tabs button').forEach(function(b){b.classList.toggle('active',b.getAttribute('data-tab')===id);});
+    saveRow.style.display=inForm?'':'none';
+    document.getElementById('f-tab').value=id;
+    try{localStorage.setItem('setupTab',id);}catch(e){}
+    if(location.search||location.hash!=='#'+id) history.replaceState(null,'',location.pathname+'#'+id);
+  }
+  document.querySelectorAll('.tabs button').forEach(function(b){b.addEventListener('click',function(){showTab(b.getAttribute('data-tab'));});});
+  var id=FORCE_TAB||location.hash.slice(1);
+  if(IDS.indexOf(id)<0){try{id=localStorage.getItem('setupTab');}catch(e){id=null;}}
+  showTab(id);
+  // A field that fails validation on a hidden tab: open that tab so the browser can show its message.
+  document.addEventListener('invalid',function(e){var t=e.target.closest('.tab');if(t&&!t.classList.contains('active'))showTab(t.getAttribute('data-tab'));},true);
+  document.querySelectorAll('.switch input').forEach(function(cb){cb.addEventListener('change',function(){
+    var s=cb.closest('.switch-container').querySelector('.sw-state'); if(s) s.textContent=cb.checked?'Enabled':'Disabled';});});
+})();
+</script></body></html>)JS");
+  flush();
+  server.sendContent("");
 }
 
 // Firmware update: our page layout, framing ElegantOTA's own page (/update) switched to its dark theme.
 // /update, /ota/start and /ota/upload still work on their own for scripts.
 static void handleFirmware() {
   if (!authOk()) return;
-  String h; h.reserve(3500);
-  h += F("<!doctype html><html lang='en'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'><title>SkyDisplay firmware</title><style>");
-  h += FPSTR(CSS);
-  h += F("iframe{width:100%;height:480px;border:0;background:transparent;display:block}code{color:var(--fg)}</style></head><body><main>"
-         "<header><h1>Firmware update</h1><div class='status'>Running " FIRMWARE_VERSION " on the " BOARD_NAME ". <a href='/' style='color:var(--accent)'>Back to settings</a></div></header>"
-         "<section><p class='hint' style='margin:0 0 8px'>Upload a <code>.bin</code> built for the " BOARD_NAME
+  String h = pageStart("SkyDisplay firmware", "Firmware update");
+  h += F("<div class='card'><p class='note'>Upload a <code>.bin</code> built for the " BOARD_NAME
          " (Arduino IDE: Sketch &gt; Export Compiled Binary, the file without &quot;merged&quot; in its name). Settings are kept. The display restarts when the upload finishes.</p>"
-         "<iframe id='ota' src='/update' title='Firmware upload' onload='otaLoaded()'></iframe></section></main><script>"
+         "<iframe id='ota' src='/update' title='Firmware upload' style='width:100%;height:480px;border:0;background:transparent;display:block' onload='otaLoaded()'></iframe></div><script>"
          "try{localStorage.setItem('theme','dark')}catch(e){}"  // ElegantOTA reads this for its dark mode
          // color-scheme must match ours, or Chromium paints an opaque white backdrop behind the frame
          "function otaLoaded(){var f=document.getElementById('ota');try{var d=f.contentDocument;d.documentElement.classList.add('dark');"
@@ -425,6 +566,10 @@ static void handleSave() {
   cfg.goodMaxCloud = argInt("goodCloud", 0, 60, cfg.goodMaxCloud);
   cfg.goodMinTrans = argInt("goodTrans", 2, 5, cfg.goodMinTrans);
   cfg.goMinHours = argInt("goHours", 1, 12, cfg.goMinHours);
+  cfg.wRdps = argInt("wRdps", 0, 10, cfg.wRdps);
+  cfg.wEcmwf = argInt("wEcmwf", 0, 10, cfg.wEcmwf);
+  cfg.wHrrr = argInt("wHrrr", 0, 10, cfg.wHrrr);
+  cfg.loneHours = argInt("loneHours", 0, 12, cfg.loneHours);
   if (arg("wuStation").length()) { cfg.wuStation = arg("wuStation"); cfg.wuStation.toUpperCase(); }
   if (server.hasArg("ecowitt")) cfg.ecowittHost = arg("ecowitt");
   if (server.hasArg("clearWuKey")) cfg.wuKey = "";
@@ -440,14 +585,15 @@ static void handleSave() {
   bool timeChanged = cfg.tz != oldTz || cfg.ntp1 != oldN1 || cfg.ntp2 != oldN2 || cfg.ntpHours != oldNtpHours
                   || cfg.lat != oldLat || cfg.lon != oldLon;
   hooks.applySettings(chartChanged, timeChanged);
-  redirect("/?saved=1");
+  String tab; for (char c : server.arg("tab")) if (isalnum((uint8_t)c) || c == '-') tab += c;  // back to the same tab
+  redirect(("/?saved=1" + (tab.length() ? "#" + tab : String())).c_str());
 }
 
 static void handleWifi() {
   if (!authOk()) return;
   String ssid = arg("ssid"), pass = server.arg("pass");
   if (!ssid.length()) { redirect("/"); return; }
-  server.send(200, "text/html", "<!doctype html><meta name='viewport' content='width=device-width'><body style='font-family:system-ui;background:#070a12;color:#e2e8f2;padding:20px'>"
+  server.send(200, "text/html", "<!doctype html><meta name='viewport' content='width=device-width'><body style='font-family:Arial,sans-serif;background:#1a1a2e;color:#e0e0e0;padding:20px'>"
               "Switching to <b>" + esc(ssid) + "</b>. The display restarts; if it can't connect, join the <b>" SETUP_AP_NAME "</b> network to set Wi-Fi again.</body>");
   delay(500);
   WiFi.persistent(true);
@@ -472,7 +618,7 @@ void webBegin(const WebHooks& h) {
   server.on("/save", HTTP_POST, handleSave);
   server.on("/wifi", HTTP_POST, handleWifi);
   server.on("/forget", HTTP_POST, handleForget);
-  server.on("/check", HTTP_POST, [] { if (!authOk()) return; hooks.checkNow(); redirect("/"); });
+  server.on("/check", HTTP_POST, [] { if (!authOk()) return; hooks.checkNow(); redirect("/#device"); });
   // Notifications: link this display to a Pushover account (the password is passed on once, never stored), unlink, clear.
   server.on("/pushover/link", HTTP_POST, [] {
     if (!authOk()) return;

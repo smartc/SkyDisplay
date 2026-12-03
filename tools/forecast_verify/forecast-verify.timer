@@ -1,0 +1,10 @@
+[Unit]
+Description=Run SkyDisplay forecast verification every 20 minutes
+
+[Timer]
+OnBootSec=2min
+OnCalendar=*:07/20
+Persistent=true
+
+[Install]
+WantedBy=timers.target

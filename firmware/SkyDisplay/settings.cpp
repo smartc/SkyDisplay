@@ -50,7 +50,11 @@ void settingsLoad() {
   cfg.goodMaxCloud  = prefs.getInt("goodCloud", d.goodMaxCloud);
   cfg.goodMinTrans  = prefs.getInt("goodTrans", d.goodMinTrans);
   cfg.goMinHours    = prefs.getInt("goHours", d.goMinHours);
-  cfg.wuStation     = prefs.getString("wuStation", d.wuStation);
+  cfg.wRdps         = constrain(prefs.getInt("wRdps", d.wRdps), 0, 10);
+  cfg.wEcmwf        = constrain(prefs.getInt("wEcmwf", d.wEcmwf), 0, 10);
+  cfg.wHrrr         = constrain(prefs.getInt("wHrrr", d.wHrrr), 0, 10);
+  cfg.loneHours     = constrain(prefs.getInt("loneHours", d.loneHours), 0, 12);
+  cfg.wuStation    = prefs.getString("wuStation", d.wuStation);
   cfg.wuKey         = prefs.getString("wuKey", d.wuKey);
   cfg.ecowittHost   = prefs.getString("ecowitt", d.ecowittHost);
   cfg.obsEnabled    = prefs.getBool("oEn", d.obsEnabled);
@@ -105,6 +109,10 @@ void settingsSave() {
   prefs.putInt("goodCloud", cfg.goodMaxCloud);
   prefs.putInt("goodTrans", cfg.goodMinTrans);
   prefs.putInt("goHours", cfg.goMinHours);
+  prefs.putInt("wRdps", cfg.wRdps);
+  prefs.putInt("wEcmwf", cfg.wEcmwf);
+  prefs.putInt("wHrrr", cfg.wHrrr);
+  prefs.putInt("loneHours", cfg.loneHours);
   prefs.putString("wuStation", cfg.wuStation);
   prefs.putString("wuKey", cfg.wuKey);
   prefs.putString("ecowitt", cfg.ecowittHost);

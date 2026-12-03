@@ -149,15 +149,34 @@ bool isMoonlit(const Forecast& f, int i) {
   return isDark(f, i) && ((f.dark[i] >> 8) & 255) >= 0x20;
 }
 
+// ---------- cloud models ----------
+static const char* const MODEL_NAME[3] = {"RDPS", "ECMWF", "HRRR"};
+
+static inline int modelValue(const Forecast& f, int m, int i) {
+  return m == 0 ? f.rdps[i] : m == 1 ? f.ecmwf[i] : f.hrrr[i];
+}
+
+// The configured weights; all zero counts as all equal, so the chart is never ignored outright.
+static void modelWeights(int w[3]) {
+  w[0] = cfg.wRdps; w[1] = cfg.wEcmwf; w[2] = cfg.wHrrr;
+  if (w[0] <= 0 && w[1] <= 0 && w[2] <= 0) w[0] = w[1] = w[2] = 1;
+}
+
 HourEval hourEval(const Forecast& f, int i) {
   HourEval h;
   if (i < 0 || i >= f.n) return h;
-  int v[3] = {f.rdps[i], f.ecmwf[i], f.hrrr[i]};
-  int cnt = 0, sum = 0, mn = 10, mx = 0;
-  for (int k = 0; k < 3; k++) if (v[k] >= 0) { cnt++; sum += v[k]; mn = min(mn, v[k]); mx = max(mx, v[k]); }
-  if (!cnt) return h;
+  int w[3]; modelWeights(w);
+  // Weighted mean of the models that have data for this hour (HRRR runs out after about two days,
+  // and the others' weights then share the whole). Spread only counts the models being used.
+  int wsum = 0, sum = 0, mn = 10, mx = 0;
+  for (int k = 0; k < 3; k++) {
+    int v = modelValue(f, k, i);
+    if (v < 0 || w[k] <= 0) continue;
+    wsum += w[k]; sum += w[k] * v; mn = min(mn, v); mx = max(mx, v);
+  }
+  if (!wsum) return h;
   h.ok = true;
-  h.mean = (float)sum / cnt;
+  h.mean = (float)sum / wsum;
   h.cover = (int)lroundf(100 - h.mean * 10);
   h.spread = mx - mn;
   h.t = max(0, (int)f.trans[i]);
@@ -198,9 +217,40 @@ Verdict rateNight(const Forecast& f, const Night* n) {
   }
   v.word = best >= cfg.goMinHours ? W_GO : (best >= MAYBE_MIN_RUN || good + fair >= MAYBE_MIN_TOTAL) ? W_MAYBE : W_NO;
   char a[4], b[4];
+
+  // One model alone: when the blend says NO but a single model shows a clear stretch, the
+  // models disagree and the night is MAYBE. A model weighted below the heaviest needs
+  // proportionally more hours (half the weight, twice the hours); a weight of 0 never counts.
+  if (v.word == W_NO && cfg.loneHours > 0) {
+    int w[3]; modelWeights(w);
+    int maxW = max(w[0], max(w[1], w[2]));
+    int pick = -1, pickS = 0, pickRun = 0; float pickScore = 0;
+    for (int m = 0; m < 3; m++) {
+      if (w[m] <= 0) continue;
+      int need = (cfg.loneHours * maxW + w[m] - 1) / w[m];
+      int run = 0, rs = n->s, mBest = 0, mS = n->s;
+      for (int i = n->s; i <= n->e; i++) {
+        int c = modelValue(f, m, i);
+        // Transparency "too cloudy" (0) is the Canadian model's cloud, not haze, so it doesn't
+        // count against another model's clear hour.
+        bool clear = c >= 0 && 100 - c * 10 <= cfg.goodMaxCloud && (f.trans[i] <= 0 || f.trans[i] >= cfg.goodMinTrans);
+        if (clear) { if (!run) rs = i; run++; if (run > mBest) { mBest = run; mS = rs; } } else run = 0;
+      }
+      float score = (float)mBest / need;
+      if (mBest >= need && score > pickScore) { pick = m; pickS = mS; pickRun = mBest; pickScore = score; }
+    }
+    if (pick >= 0) {
+      v.word = W_MAYBE;
+      fmtHour(a, sizeof a, localHour(f, pickS)); fmtHour(b, sizeof b, localHour(f, pickS + pickRun));
+      snprintf(v.l1, sizeof v.l1, "Clear %s–%s", a, b);                    // same form as the blend's clear run
+      snprintf(v.l2, sizeof v.l2, "%s only, %dh", MODEL_NAME[pick], pickRun);
+      return v;
+    }
+  }
+
   if (best >= MAYBE_MIN_RUN) {
     fmtHour(a, sizeof a, localHour(f, bestS)); fmtHour(b, sizeof b, localHour(f, bestS + best));
-    snprintf(v.l1, sizeof v.l1, "Clear %s–%s  (%dh)", a, b, best);
+    snprintf(v.l1, sizeof v.l1, "Clear %s–%s", a, b);  // "(4h)" after it didn't fit the tile
   } else {
     fmtHour(a, sizeof a, localHour(f, n->s)); fmtHour(b, sizeof b, localHour(f, n->e + 1));
     snprintf(v.l1, sizeof v.l1, "Cloudy %s–%s", a, b);

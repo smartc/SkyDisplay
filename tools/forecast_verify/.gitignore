@@ -1,0 +1,6 @@
+config.json
+*.sqlite
+*.sqlite-journal
+*.csv
+__pycache__/
+collect.log

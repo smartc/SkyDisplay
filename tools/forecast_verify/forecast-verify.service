@@ -1,0 +1,11 @@
+# Template (systemd user unit): install.sh fills in @DIR@ and @PYTHON@.
+[Unit]
+Description=SkyDisplay forecast verification: collect chart and sensor readings
+After=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=@DIR@
+ExecStart=@PYTHON@ -I @DIR@/forecast_verify.py collect
+StandardOutput=append:@DIR@/collect.log
+StandardError=append:@DIR@/collect.log

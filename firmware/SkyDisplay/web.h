@@ -5,7 +5,7 @@
 struct WebHooks {
   void (*checkNow)();            // re-check the chart
   void (*applySettings)(bool chartChanged, bool timeChanged);
-  String (*statusLine)();        // one-line status for the page
+  String (*statusLine)();        // status bar items, one "label\tvalue" per line ("Problem" = error line)
   void (*showScreen)(int screen); // switch the display to a screen and draw it (for /screenshot?screen=)
 };
 

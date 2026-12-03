@@ -29,6 +29,11 @@ struct Settings {
   int goodMaxCloud = 20;            // %
   int goodMinTrans = 3;             // 3 = average
   int goMinHours = 4;
+  // Cloud model weights (relative, 0..10; 0 leaves a model out). Equal by default.
+  int wRdps = 5, wEcmwf = 5, wHrrr = 5;
+  // A night the blend rates NO is raised to MAYBE when one model on its own shows this many good
+  // hours in a row (0 = off). A model weighted below the heaviest needs proportionally more.
+  int loneHours = 3;
 
   // Weather Underground (personal weather station API)
   String wuStation = "";
