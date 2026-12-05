@@ -11,8 +11,13 @@ static SemaphoreHandle_t lockHandle() {
 void dataLock() { xSemaphoreTakeRecursive(lockHandle(), portMAX_DELAY); }
 void dataUnlock() { xSemaphoreGiveRecursive(lockHandle()); }
 
+// A binary semaphore, not a mutex: it's held for a whole download, and a mutex passes on the priority of any task
+// that waits on another mutex its holder takes meanwhile (the Wi-Fi task, at 23, on lwIP's). FreeRTOS only drops
+// that inherited priority once the holder has released every mutex, so the downloading task kept priority 23 for the
+// rest of the download: above lwIP's own task (18), which then couldn't deliver the data it was waiting for, while
+// HTTPClient's read loop kept core 0 busy until the task watchdog restarted the board (on Pushover notifications).
 static SemaphoreHandle_t httpsHandle() {
-  static SemaphoreHandle_t m = xSemaphoreCreateMutex();
+  static SemaphoreHandle_t m = [] { SemaphoreHandle_t s = xSemaphoreCreateBinary(); xSemaphoreGive(s); return s; }();
   return m;
 }
 static thread_local bool httpsHeld = false;

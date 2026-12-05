@@ -145,6 +145,9 @@ Tools (Python 3 with Pillow):
 - `tools/make_fonts.py` regenerates `fonts.h` from the TrueType files in `tools/fonts`.
 - `tools/flash_and_shot.ps1 -Board wt32|indicator` (PowerShell) builds, flashes and saves a screenshot over USB serial;
   `tools/shot_to_png.py` converts the raw screenshot.
+- `http://<display>/crash` shows why the board last restarted, memory and stack figures, and the crash dump the board
+  saves to flash; `/crash?raw=1` downloads the dump, and `tools/coredump_tasks.py dump.bin SkyDisplay.ino.elf
+  xtensa-esp32s3-elf-addr2line` lists every task in it with its priority and backtrace (needs the ELF of the same build).
 - `tools/forecast_verify/` runs on a Linux box beside [CloudRoll](https://github.com/smartc/cloudroll). It logs every
   Clear Sky Chart and the sky sensor's measured cloud, then reports each model's accuracy the day before, the morning
   of and the afternoon of. See its README.

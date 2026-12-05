@@ -11,6 +11,9 @@
 #include "obs.h"
 #include "po.h"
 #include "sound.h"
+#include <esp_system.h>
+#include <esp_core_dump.h>
+#include <esp_flash.h>
 
 static WebServer server(80);
 static WebHooks hooks;
@@ -641,6 +644,57 @@ void webBegin(const WebHooks& h) {
     cl.print("HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n");
     uiScreenshot(cl);
     cl.stop();
+  });
+  // Why the board last restarted, and the crash dump the core saves to flash (task, exception, backtrace; decode the
+  // addresses with addr2line against the same build's ELF). ?clear=1 erases the stored dump.
+  server.on("/crash", HTTP_GET, [] {
+    if (!authOk()) return;
+    if (server.hasArg("clear")) { esp_core_dump_image_erase(); server.send(200, "text/plain", "Crash dump erased\n"); return; }
+    if (server.hasArg("raw")) {  // the whole stored dump, for esp-coredump or a parser on the PC
+      size_t addr = 0, size = 0;
+      if (esp_core_dump_image_get(&addr, &size) != ESP_OK || !size) { server.send(404, "text/plain", "No crash dump stored\n"); return; }
+      WiFiClient cl = server.client();
+      cl.print("HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: " + String(size) + "\r\nConnection: close\r\n\r\n");
+      static uint8_t buf[1024];
+      for (size_t off = 0; off < size; off += sizeof buf) {
+        size_t n = min(sizeof buf, size - off);
+        if (esp_flash_read(nullptr, buf, addr + off, n) != ESP_OK) break;
+        cl.write(buf, n);
+      }
+      cl.stop();
+      return;
+    }
+    static const char* R[] = {"unknown", "power-on", "external", "software", "panic", "interrupt watchdog", "task watchdog",
+                              "other watchdog", "deep sleep", "brownout", "SDIO", "USB", "JTAG", "eFuse", "power glitch", "CPU lock-up"};
+    int rr = (int)esp_reset_reason();
+    String o = "Firmware " FIRMWARE_VERSION ", up " + String(millis() / 1000) + " s, last restart: " +
+               (rr >= 0 && rr < (int)(sizeof R / sizeof R[0]) ? R[rr] : "?") + " (" + String(rr) + ")\n";
+    o += "Heap free " + String(ESP.getFreeHeap()) + " (min " + String(ESP.getMinFreeHeap()) + "), largest internal block " +
+         String(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)) + ", internal free " +
+         String(heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)) + " (min " +
+         String(heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)) + ")\nStack never used (bytes):";
+    for (const char* t : {"po", "net", "loopTask", "touch"}) {
+      TaskHandle_t h = xTaskGetHandle(t);
+      if (h) o += String(" ") + t + " " + String(uxTaskGetStackHighWaterMark(h));
+    }
+    o += "\n";
+    if (esp_core_dump_image_check() != ESP_OK) o += "No crash dump stored\n";
+    else {
+      esp_core_dump_summary_t* sm = (esp_core_dump_summary_t*)ps_malloc(sizeof(esp_core_dump_summary_t));
+      if (sm && esp_core_dump_get_summary(sm) == ESP_OK) {
+        char b[24];
+        o += "Crash dump: task '" + String(sm->exc_task) + "'";
+        snprintf(b, sizeof b, " PC 0x%08lx", (unsigned long)sm->exc_pc); o += b;
+        o += ", exception cause " + String(sm->ex_info.exc_cause);
+        snprintf(b, sizeof b, ", vaddr 0x%08lx", (unsigned long)sm->ex_info.exc_vaddr); o += b;
+        o += "\nELF SHA-256 " + String((const char*)sm->app_elf_sha256) + "\nBacktrace:";
+        for (uint32_t i = 0; i < sm->exc_bt_info.depth && i < 16; i++) { snprintf(b, sizeof b, " 0x%08lx", (unsigned long)sm->exc_bt_info.bt[i]); o += b; }
+        if (sm->exc_bt_info.corrupted) o += " (corrupted)";
+        o += "\n";
+      } else o += "Crash dump stored but unreadable\n";
+      free(sm);
+    }
+    server.send(200, "text/plain", o);
   });
   server.on("/alpaca/discover", HTTP_GET, [] { if (!authOk()) return; server.send(200, "application/json", obsDiscoverJson()); });
   ElegantOTA.begin(&server);

@@ -28,6 +28,16 @@
 #include "cache.h"
 #include "po.h"
 #include "sound.h"
+#include <mbedtls/platform.h>
+
+// TLS memory comes from PSRAM. The core builds mbedTLS to use internal RAM only, and each secure connection takes
+// about 40 KB of it: with the Pushover connection open, a second one (downloading a notification, or the chart)
+// left Wi-Fi and lwIP without internal RAM, and the WT32 crashed or hung on every notification. Falls back to
+// internal RAM only if PSRAM is full.
+static void* tlsCalloc(size_t n, size_t size) {
+  void* p = heap_caps_calloc(n, size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  return p ? p : heap_caps_calloc(n, size, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+}
 
 static Forecast fc;
 static UiState ui;
@@ -493,6 +503,7 @@ static void dumpRows() {
 }
 
 void setup() {
+  if (ESP.getPsramSize()) mbedtls_platform_set_calloc_free(tlsCalloc, free);  // before any TLS connection
   // USB serial: when no program on the PC is reading the port, the ESP32 still sees the USB host and
   // each write waits (100 ms by default) for buffer space. With logging on taps and network events that
   // stalled the whole UI for seconds. Never wait: a bigger buffer, and lines that don't fit are dropped.
