@@ -105,6 +105,7 @@ FetchResult fetchChart(Forecast& f, const ChartTarget& ct, String& err) {
   WiFiClientSecure client; prepClient(client);
   HTTPClient http;
   http.setUserAgent(UA);
+  http.setReuse(false);  // close the connection at end(), freeing its TLS memory before the page request
   if (!http.begin(client, "https://" + ct.host + ct.gifPath)) { err = "gif: begin failed"; return FETCH_FAILED; }
   const char* keys[] = {"ETag"};
   http.collectHeaders(keys, 1);

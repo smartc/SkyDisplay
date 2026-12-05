@@ -48,7 +48,10 @@ static int getJson(const String& url, JsonDocument& filter, JsonDocument& doc, i
   int wrote = http.writeToStream(&body);
   http.end();
   if (wrote < 0 || !body.len) return code == 200 ? -2 : code;
-  if (deserializeJson(doc, (const char*)body.buf, body.len, DeserializationOption::Filter(filter))) return code == 200 ? -3 : code;
+  // NINA's sequence tree nests deeper than ArduinoJson's default limit of 10, and the limit applies even to the
+  // parts the filter skips.
+  if (deserializeJson(doc, (const char*)body.buf, body.len, DeserializationOption::Filter(filter),
+                      DeserializationOption::NestingLimit(40))) return code == 200 ? -3 : code;
   return code;
 }
 
@@ -161,7 +164,7 @@ static bool alpaca(const String& base, const char* type, int dev, const char* pr
 // ---------- UDP: park sensors and safety sensors ----------
 static const uint16_t PARK_UDP_PORT = 23435;
 static const uint32_t UDP_STALE_MS = 20000;  // sensors broadcast every 2 s
-struct UdpSensor { String id, name; bool safe = false, isSafety = false; uint32_t lastMs = 0; };
+struct UdpSensor { String id, name; IPAddress ip; bool safe = false, isSafety = false; uint32_t lastMs = 0; };
 static UdpSensor udpSensors[OBS_MAX_PARK + 4];
 static int nUdp = 0;
 static portMUX_TYPE udpMux = portMUX_INITIALIZER_UNLOCKED;
@@ -184,7 +187,7 @@ static void onUdp(AsyncUDPPacket& pk) {
   if (k < nUdp) {
     UdpSensor& s = udpSensors[k];
     s.id = id; if (name.length()) s.name = name;
-    s.safe = safe; s.isSafety = isSafety; s.lastMs = millis();
+    s.ip = pk.remoteIP(); s.safe = safe; s.isSafety = isSafety; s.lastMs = millis();
   }
   portEXIT_CRITICAL(&udpMux);
 }
@@ -280,7 +283,8 @@ static void pollRig(ObsRig& r, const String& host, int holdHour, time_t now) {
       if (st == "RUNNING") running = true;
       if (st == "FAILED") failed = true;
     }
-    r.seqRunning = running;
+    if (sc == 200) r.seqRunning = running;
+    else { running = r.seqRunning; logf("[obs] %s: sequence request failed (%d)\n", r.name.c_str(), sc); }  // keep the last answer
     // Light frames: count, and the newest one when the count changes.
     JsonDocument fn; fn["Response"] = true;
     JsonDocument dn;
@@ -321,6 +325,18 @@ static void pollRig(ObsRig& r, const String& host, int holdHour, time_t now) {
     r.session = false; r.endedAt = 0;
     r.state = r.online ? RIG_IDLE : RIG_INACTIVE;
   }
+}
+
+// IP address of an Alpaca base URL's host, looked up once per host (an empty address if it can't be resolved).
+static IPAddress alpacaHostIp(const String& base) {
+  static String hosts[OBS_MAX_RIGS]; static IPAddress ips[OBS_MAX_RIGS]; static int next = 0;
+  int p = base.indexOf("://"); String h = p >= 0 ? base.substring(p + 3) : base;
+  int c = h.indexOf(':'); if (c >= 0) h = h.substring(0, c);
+  for (int i = 0; i < OBS_MAX_RIGS; i++) if (hosts[i] == h && ips[i] != IPAddress()) return ips[i];
+  IPAddress ip;
+  if (!ip.fromString(h) && !WiFi.hostByName(h.c_str(), ip)) return IPAddress();
+  hosts[next] = h; ips[next] = ip; next = (next + 1) % OBS_MAX_RIGS;
+  return ip;
 }
 
 // ---------- one full poll ----------
@@ -418,6 +434,9 @@ void obsPoll(Observatory& o, const ObsConfig& c) {
       JsonDocument dp; bool okp;
       if (parseAlpaca(a, base, dev) && alpaca(base, "switch", dev, "getswitch", dp, okp, nullptr, "&Id=" + String(sw)) && okp)
         pier[i] = (dp["Value"] | false) ? PIER_PARKED : PIER_UNPARKED;  // switch on = parked
+      // The same sensor may also broadcast on UDP: match it by address so it isn't listed again on its own.
+      IPAddress ip = alpacaHostIp(base);
+      if (ip != IPAddress()) for (int k = 0; k < nu; k++) if (!us[k].isSafety && us[k].ip == ip) used[k] = true;
       continue;
     }
     String want = a; want.toLowerCase();

@@ -174,6 +174,15 @@ static int screenOrder(int* out) {
 }
 static bool screenOn(int s) { return (s != SCREEN_OBS || cfg.obsEnabled) && (s != SCREEN_PO || cfg.poEnabled); }
 static int homeScreen() { return screenOn(cfg.startScreen) ? cfg.startScreen : SCREEN_FORECAST; }
+// The Observatory screen, once chosen, stays up while an imaging run is in progress (a sequence running on any rig,
+// imaging or waiting for conditions): the return timer leaves it alone and comes back to it after a notification.
+static bool obsPinned = false;
+static bool runInProgress() {
+  if (!cfg.obsEnabled) return false;
+  DataGuard g;
+  for (int i = 0; i < obs.nRigs; i++) if (obs.rigs[i].state == RIG_IMAGING || obs.rigs[i].state == RIG_WAITING) return true;
+  return false;
+}
 // An emergency notification nobody has acknowledged yet keeps the notifications screen up.
 static bool poEmergencyWaiting() {
   if (!cfg.poEnabled) return false;
@@ -424,7 +433,7 @@ static void webApply(bool chartChanged, bool timeChanged) {
 }
 static void webShowScreen(int s) {
   if (s < 0 || s >= SCREEN_COUNT || !screenOn(s)) return;
-  ui.screen = s; lastTouchMs = millis(); drawScreen();
+  ui.screen = s; obsPinned = s == SCREEN_OBS; lastTouchMs = millis(); drawScreen();
 }
 // Status bar items for the settings page: "label\tvalue" lines; a "Problem" item is shown as the error line.
 static String webStatus() {
@@ -663,6 +672,7 @@ void loop() {
       if (inNightHours()) nightWakeUntilMs = millis() + keepBright;
       if (te == TOUCH_SWIPE_LEFT || te == TOUCH_SWIPE_RIGHT) {
         stepScreen(te == TOUCH_SWIPE_LEFT ? 1 : -1);
+        obsPinned = ui.screen == SCREEN_OBS;
         Serial.printf("[main] swipe: screen %d\n", ui.screen);
         if (ui.screen == SCREEN_OBS && (int32_t)(nextObsMs - millis()) > (int32_t)OBS_FAST_MS) nextObsMs = millis();  // fresh data soon
       } else if (ui.screen == SCREEN_FORECAST) {
@@ -734,10 +744,13 @@ void loop() {
   if (bl != currentBacklight) { uiSetBacklight(bl); currentBacklight = bl; }
 
   // Footer rotation: advance a page, then draw. A tap already drew, so it skips one advance.
-  // Other screens go back to the start-up screen after cfg.returnMinutes untouched (0 = never).
-  if (cfg.returnMinutes && ui.screen != homeScreen() && millis() - lastTouchMs > (uint32_t)cfg.returnMinutes * 60000UL
+  // Other screens go back to the start-up screen after cfg.returnMinutes untouched (0 = never), or to the
+  // Observatory screen if it was chosen and a run is in progress.
+  if (cfg.returnMinutes && millis() - lastTouchMs > (uint32_t)cfg.returnMinutes * 60000UL
       && !(ui.screen == SCREEN_PO && poEmergencyWaiting())) {
-    ui.screen = homeScreen(); ui.wxText = false; ui.poIndex = 0; ui.aboutPage = 0; nextDrawMs = 0;
+    int back = obsPinned && runInProgress() ? SCREEN_OBS : homeScreen();
+    if (back != SCREEN_OBS) obsPinned = false;  // the run is over: back to normal
+    if (ui.screen != back) { ui.screen = back; ui.wxText = false; ui.poIndex = 0; ui.aboutPage = 0; nextDrawMs = 0; }
   }
   if (!screenOn(ui.screen)) ui.screen = SCREEN_FORECAST;  // turned off on the settings page
   if (webUpdating()) { delay(10); return; }  // keep the update message on screen

@@ -263,7 +263,7 @@ static void handleRoot() {
   h += field("Start-up screen", "<select name='startScr'>" + opt(0, cfg.startScreen, "Clear Dark Sky") + opt(1, cfg.startScreen, "Weather")
              + opt(3, cfg.startScreen, "Observatory") + opt(4, cfg.startScreen, "Notifications") + opt(2, cfg.startScreen, "Status") + "</select>");
   h += field("Return to it after (minutes)", num("returnMin", cfg.returnMinutes, 0, 120),
-             "Other screens go back to the start-up screen after this long untouched. 0 = stay put. An unacknowledged emergency notification always stays on screen.");
+             "Other screens go back to the start-up screen after this long untouched. 0 = stay put. An unacknowledged emergency notification always stays on screen. The Observatory screen, if you switch to it, stays up while a sequence is running on any rig.");
   h += field("Footer rotation (seconds)", num("footSec", cfg.footerSeconds, 2, 30));
   h += F("</div></div></div>");
   flush();
