@@ -1,0 +1,438 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Forecast verification</title>
+<style>
+/* Tokens from the ESP32 web UI style guide (ROR / SkyConditions / SkyDisplay settings pages). */
+:root{color-scheme:dark;--bg:#1a1a2e;--card:#16213e;--accent:#0f3460;--line:#2d3561;--fg:#e0e0e0;--muted:#8899aa;--muted2:#b0b0b0;
+  --h:#a0c4ff;--h3:#81c784;--link:#74b9ff;--go:#81c784;--maybe:#ffb74d;--no:#e57373;--unk:#78909c;
+  /* chart series: validated categorical slots (dark) + neutral blend */
+  --rdps:#3987e5;--ecmwf:#d95926;--hrrr:#9085e9;--sensor:#199e70;--cd:#d28e05;--blend:#b0b0b0;--stars:#8899aa}
+*{box-sizing:border-box}
+body{font-family:Arial,sans-serif;background:var(--bg);color:var(--fg);max-width:1040px;margin:20px auto;padding:0 16px}
+h1,h2{color:var(--h)}h1{margin:0 0 4px}h2{margin:0 0 14px;font-size:1.3em}h3{color:var(--h3);margin:18px 0 8px;font-size:1.05em}
+.page-sub{margin:0 0 14px;color:var(--muted);font-size:.9em}
+a{color:var(--link)}code{color:var(--h)}
+.card{background:var(--card);border-radius:8px;padding:20px;margin-bottom:16px;box-shadow:0 2px 8px rgba(0,0,0,.4)}
+.status-card{padding:10px 16px}.status-bar{display:flex;flex-wrap:wrap;gap:6px 20px;font-size:.9em;align-items:center}
+.status-label{color:var(--muted)}.status-error{color:var(--no);margin-top:6px;font-size:.9em}
+.row{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+button{display:inline-block;background:#74b9ff;color:var(--bg);border:none;border-radius:4px;padding:8px 16px;font-size:.95em;font-weight:bold;font-family:inherit;cursor:pointer}
+button:hover{background:var(--h)}button:disabled{opacity:.5;cursor:default}
+select{background:var(--accent);color:var(--fg);border:1px solid var(--line);border-radius:4px;padding:6px 8px;font-size:.95em;font-family:inherit}
+.tabs{display:flex;flex-wrap:wrap;gap:4px;border-bottom:2px solid var(--accent);margin-bottom:16px}
+.tabs button{margin:0;border-radius:6px 6px 0 0;background:var(--card);color:var(--muted2);padding:10px 14px}
+.tabs button:hover{background:var(--accent)}.tabs button.active{background:var(--accent);color:var(--h)}
+.tab{display:none}.tab.active{display:block}
+.tbtn{background:var(--accent);color:var(--fg);padding:6px 12px;margin:2px;font-weight:normal;font-size:.85em}
+.tbtn:hover{background:var(--line)}.tbtn.act{background:#74b9ff;color:var(--bg)}
+table{border-collapse:collapse;width:100%;max-width:860px}table,th,td{border:1px solid var(--line)}
+th,td{padding:7px 8px;text-align:left}th{background:var(--accent);font-weight:normal}
+td.num,th.num{text-align:right;font-variant-numeric:tabular-nums}
+tr.click{cursor:pointer}tr.click:hover td{background:#1c2a4d}tr.sel td{background:#203260}
+.note{color:var(--muted2);font-size:.85em;line-height:1.4;max-width:760px;margin:6px 0 12px}
+.empty{color:var(--muted2);font-style:italic}
+.v{white-space:nowrap}.v i{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:6px;vertical-align:middle}
+.v.GO i{background:var(--go)}.v.MAYBE i{background:var(--maybe)}.v.NO i{background:var(--no)}.v.none i{background:var(--unk)}
+.runs{color:var(--muted);font-size:.85em;margin-left:6px}
+.best{color:var(--go);font-size:.8em;margin-left:6px}
+.legend{display:flex;flex-wrap:wrap;gap:6px 18px;font-size:.85em;margin:6px 0 10px;color:var(--muted2)}
+.legend span{display:inline-flex;align-items:center;gap:6px}
+.legend b{display:inline-block;width:18px;height:3px;border-radius:2px}
+.chart-wrap{position:relative;max-width:900px}
+svg text{font-family:Arial,sans-serif}
+.tip{position:absolute;pointer-events:none;background:#0b1328;border:1px solid var(--line);border-radius:6px;padding:8px 10px;font-size:.82em;line-height:1.5;display:none;white-space:nowrap;z-index:2}
+.tip .k{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:6px}
+details summary{cursor:pointer;color:var(--link);margin-top:10px}
+</style>
+</head>
+<body>
+<h1>Forecast verification</h1>
+<p class="page-sub" id="sub">Loading&hellip;</p>
+<div class="card status-card">
+  <div class="status-bar" id="status"></div>
+  <div class="status-error" id="err" hidden></div>
+</div>
+<div class="row" style="margin-bottom:14px">
+  <button id="refresh" type="button">Refresh from source</button>
+  <label class="status-label">Look back
+    <select id="days"><option value="14">14 days</option><option value="30">30 days</option><option value="60" selected>60 days</option><option value="180">180 days</option><option value="365">1 year</option></select>
+  </label>
+</div>
+<div class="tabs">
+  <button type="button" data-tab="summary">Summary</button>
+  <button type="button" data-tab="nights">Nights</button>
+  <button type="button" data-tab="charts">Chart updates</button>
+</div>
+
+<div class="tab" data-tab="summary">
+  <div class="card"><h2>Hourly accuracy</h2>
+    <p class="note" id="accNote"></p>
+    <div id="acc"></div>
+  </div>
+  <div class="card"><h2>Night verdicts</h2>
+    <p class="note">Each night as GO / MAYBE / NO. The observed verdict uses cloud only; SkyDisplay's and each model's
+      include the chart's transparency. A model on its own is scored as if it had all the weight.</p>
+    <div id="nv"></div>
+  </div>
+  <div class="card"><h2>Suggested weights</h2>
+    <p class="note">1 / mean squared error, heaviest model = 10, once every model has 30 hours at that lead time.
+      Half the error gives four times the weight. A guide, not a rule: check it against the night verdicts.</p>
+    <div id="sw"></div>
+  </div>
+</div>
+
+<div class="tab" data-tab="nights">
+  <div class="card" id="detail" hidden>
+    <h2 id="dTitle"></h2>
+    <div class="row" id="dViews"></div>
+    <p class="note" id="dNote"></p>
+    <div class="legend" id="dLegend"></div>
+    <div class="chart-wrap" id="dChart"></div>
+    <div id="dStarsWrap" hidden>
+      <h3>Star count</h3>
+      <p class="note">indi-allsky's median count of the hour's images. Thin high cloud the IR sensor reads as clear
+        still dims stars, so a drop here with a clear sensor usually means haze. The count also falls with moonlight
+        and twilight, so compare it with clear nights in the same moon phase.</p>
+      <div class="chart-wrap" id="dStars"></div>
+    </div>
+    <details><summary>Hour by hour</summary><div id="dTable" style="margin-top:10px"></div></details>
+  </div>
+  <div class="card"><h2>Nights</h2>
+    <p class="note">Newest first, including nights not observed yet. Observed: the night as GO / MAYBE / NO from the cloudiest of the IR sensor, the star count's shortfall from a clear night, and CloudDetect, hour by hour. IR sensor alone: the same from the IR sensor only, as scored before. For each lead time: what SkyDisplay
+      would have said, then each model's longest clear run in hours (R RDPS, E ECMWF, H HRRR). Stars: indi-allsky's
+      median star count over the dark hours. CloudDetect: the share of its readings over the dark hours judged cloudy.
+      Click a night for its chart.</p>
+    <div id="nights"></div>
+  </div>
+</div>
+
+<div class="tab" data-tab="charts">
+  <div class="card"><h2>When new charts appear</h2>
+    <p class="note" id="chNote"></p>
+    <div class="chart-wrap" id="chBars"></div>
+  </div>
+  <div class="card"><h2>Recent charts</h2><div id="chList"></div></div>
+</div>
+
+<div class="tip" id="tip"></div>
+
+<script>
+(function () {
+  var NAME = {rdps: 'RDPS', ecmwf: 'ECMWF', hrrr: 'HRRR', blend: 'Blend', display: 'SkyDisplay', obs: 'Observed', cd: 'CloudDetect'};
+  var COLOR = {rdps: 'var(--rdps)', ecmwf: 'var(--ecmwf)', hrrr: 'var(--hrrr)', blend: 'var(--blend)', obs: 'var(--sensor)', cd: 'var(--cd)'};
+  var DRIVER = {stars: 'stars', clouddetect: 'CloudDetect'};
+  var data = null, selNight = null, selView = 0, nightData = null;
+  var $ = function (id) { return document.getElementById(id); };
+  function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return '&#' + c.charCodeAt(0) + ';'; }); }
+  function pct(x) { return x == null ? '&ndash;' : Math.round(100 * x) + '%'; }
+  function verdict(v) { return '<span class="v ' + (v || 'none') + '"><i></i>' + (v || '&ndash;') + '</span>'; }
+  function table(head, rows, numCols) {
+    var h = '<table><tr>' + head.map(function (c, i) { return '<th' + (numCols.indexOf(i) >= 0 ? ' class="num"' : '') + '>' + c + '</th>'; }).join('') + '</tr>';
+    rows.forEach(function (r) { h += '<tr>' + r.map(function (c, i) { return '<td' + (numCols.indexOf(i) >= 0 ? ' class="num"' : '') + '>' + c + '</td>'; }).join('') + '</tr>'; });
+    return h + '</table>';
+  }
+
+  // ---- tabs (remembered like the device pages) ----
+  function showTab(id) {
+    var ids = [].map.call(document.querySelectorAll('.tabs button'), function (b) { return b.dataset.tab; });
+    if (ids.indexOf(id) < 0) id = ids[0];
+    document.querySelectorAll('.tab').forEach(function (t) { t.classList.toggle('active', t.dataset.tab === id); });
+    document.querySelectorAll('.tabs button').forEach(function (b) { b.classList.toggle('active', b.dataset.tab === id); });
+    try { localStorage.setItem('fvTab', id); } catch (e) {}
+    history.replaceState(null, '', '#' + id);
+  }
+  document.querySelectorAll('.tabs button').forEach(function (b) { b.onclick = function () { showTab(b.dataset.tab); }; });
+  var start = location.hash.slice(1); if (!start) { try { start = localStorage.getItem('fvTab'); } catch (e) {} }
+  showTab(start);
+
+  // ---- load ----
+  function load() {
+    $('err').hidden = true;
+    return fetch('/api/summary?days=' + $('days').value).then(function (r) { return r.json(); }).then(function (d) {
+      if (d.error && !d.report) throw new Error(d.error);
+      data = d; render();
+      if (selNight) openNight(selNight, true);
+    }).catch(function (e) { $('err').textContent = 'Error: ' + e.message; $('err').hidden = false; });
+  }
+  $('days').onchange = load;
+  $('refresh').onclick = function () {
+    var b = this; b.disabled = true; b.textContent = 'Refreshing…';
+    fetch('/api/refresh', {method: 'POST'}).then(function (r) { return r.json(); }).then(function (r) {
+      if (r.error) { $('err').textContent = 'Refresh failed: ' + r.error + ' (showing the last snapshot)'; $('err').hidden = false; }
+      return load();
+    }).finally(function () { b.disabled = false; b.textContent = 'Refresh from source'; });
+  };
+
+  function render() {
+    var d = data, sc = d.scoring, w = sc.weights;
+    $('sub').innerHTML = 'Source: <code>' + esc(d.source) + '</code> &middot; snapshot ' + esc(d.snapshot || 'none');
+    var items = [
+      ['Charts', d.charts.total + (d.charts.first ? ' since ' + d.charts.first : '')],
+      ['Sensor hours', d.observations.hours + (d.observations.first ? ' (' + d.observations.first + ' to ' + d.observations.last + ')' : '')],
+      ['Star counts', d.allsky.on || d.allsky.hours ? d.allsky.hours + ' h' + (d.allsky.first ? ' (from ' + d.allsky.first + ')' : '') : 'off'],
+      ['CloudDetect', d.clouddetect.on || d.clouddetect.hours ? d.clouddetect.hours + ' h' + (d.clouddetect.first ? ' (from ' + d.clouddetect.first + ')' : '') : 'off'],
+      ['Weights', 'RDPS ' + w.rdps + ', ECMWF ' + w.ecmwf + ', HRRR ' + w.hrrr],
+      ['Clear', '&le; ' + sc.good_max_cloud + '% cloud'],
+      ['Time zone', esc(d.timezone)]];
+    $('status').innerHTML = items.map(function (i) { return '<span><span class="status-label">' + i[0] + '</span> <strong>' + i[1] + '</strong></span>'; }).join('');
+    if (d.error) { $('err').textContent = 'Last refresh failed: ' + d.error; $('err').hidden = false; }
+    var leadTxt = d.leads.map(function (l) { return l.name + ' ' + l.time; }).join(', ');
+    var rep = d.report;
+
+    // Hourly accuracy, one table per lead time
+    $('accNote').innerHTML = 'Dark hours only, forecast against the observed cloud: each hour, the cloudiest of the IR sensor, the star count’s shortfall from a clear night and CloudDetect. MAE: average miss in cloud-cover points. ' +
+      'Bias: forecast minus observed (positive = forecast too cloudy). Clear hit: of the hours observed clear (&le; ' + rep.threshold +
+      '%), the share the model called clear. False clear: of the hours the model called clear, the share that weren’t. Lead times: ' + esc(leadTxt) + '.';
+    var acc = '';
+    rep.leads.forEach(function (lead) {
+      var rows = rep.hours.filter(function (x) { return x.lead === lead; });
+      if (!rows.length) return;
+      var models = rows.filter(function (x) { return x.model !== 'blend'; });
+      var best = models.reduce(function (a, b) { return !a || b.mae < a.mae ? b : a; }, null);
+      acc += '<h3>' + esc(lead) + '</h3>' + table(['Model', 'Hours', 'MAE', 'Bias', 'Clear hit', 'False clear'], rows.map(function (x) {
+        return [NAME[x.model] + (x === best && models.length > 1 ? '<span class="best">lowest error</span>' : ''), x.n,
+          Math.round(x.mae), (x.bias >= 0 ? '+' : '') + Math.round(x.bias), pct(x.hit), pct(x.false_clear)];
+      }), [1, 2, 3, 4, 5]);
+    });
+    $('acc').innerHTML = acc || '<p class="empty">Nothing to score yet: it needs charts saved before a night and observations of that night.</p>';
+
+    var nv = '';
+    rep.leads.forEach(function (lead) {
+      var rows = rep.nights.filter(function (x) { return x.lead === lead; });
+      if (!rows.length) return;
+      nv += '<h3>' + esc(lead) + '</h3>' + table(['Scored by', 'Nights', 'Right', 'Said GO, was NO', 'Said NO, was GO'], rows.map(function (x) {
+        return [NAME[x.source], x.n, x.right + ' (' + Math.round(100 * x.right / x.n) + '%)', x.go_was_no, x.no_was_go];
+      }), [1, 2, 3, 4]);
+    });
+    $('nv').innerHTML = nv || '<p class="empty">No scored nights yet.</p>';
+
+    var sw = [['Current', w.rdps, w.ecmwf, w.hrrr]];
+    rep.leads.forEach(function (lead) {
+      var s = rep.suggested[lead];
+      sw.push([esc(lead), s && s.rdps != null ? s.rdps : '&ndash;', s && s.ecmwf != null ? s.ecmwf : '&ndash;', s && s.hrrr != null ? s.hrrr : '&ndash;']);
+    });
+    $('sw').innerHTML = table(['', 'RDPS', 'ECMWF', 'HRRR'], sw, [1, 2, 3]);
+
+    // Nights list
+    var leads = d.leads.map(function (l) { return l.name; });
+    if (!d.nights.length) { $('nights').innerHTML = '<p class="empty">No nights yet.</p>'; }
+    else {
+      var h = '<table><tr><th>Night</th><th>Observed</th><th class="num">Clear h</th><th>IR sensor alone</th><th class="num">Stars</th><th class="num">CloudDetect</th>' + leads.map(function (l) { return '<th>' + esc(l) + '</th>'; }).join('') + '<th>Newest chart</th></tr>';
+      d.nights.forEach(function (n) {
+        var dt = new Date(n.night + 'T12:00:00');
+        var label = dt.toLocaleDateString(undefined, {weekday: 'short', month: 'short', day: 'numeric'});
+        var sensor = n.scored ? verdict(n.sensor) : '<span class="status-label">' + (n.seen_hours ? n.seen_hours + ' of ' + n.dark_hours + ' h seen' : 'not yet') + '</span>';
+        h += '<tr class="click' + (n.night === selNight ? ' sel' : '') + '" data-night="' + n.night + '"><td>' + label + '</td><td>' + sensor + '</td><td class="num">' +
+          (n.scored ? n.clear_hours : '&ndash;') + '</td><td>' + (n.ir_verdict ? verdict(n.ir_verdict) + '<span class="runs">' + n.ir_clear_hours + ' h clear</span>' : '<span class="status-label">&ndash;</span>') + '</td><td class="num">' + (n.stars == null ? '&ndash;' : n.stars) +
+          '</td><td class="num">' + (n.cd_cloudy == null ? '&ndash;' : pct(n.cd_cloudy) + ' cloudy') + '</td>' + leads.map(function (l) {
+            var x = n.leads[l]; if (!x) return '<td class="status-label">&ndash;</td>';
+            return '<td>' + verdict(x.verdict) + '<span class="runs">R' + x.runs.rdps + ' E' + x.runs.ecmwf + ' H' + x.runs.hrrr + '</span></td>';
+          }).join('') + '<td>' + (n.newest ? verdict(n.newest) : '<span class="status-label">&ndash;</span>') + '</td></tr>';
+      });
+      $('nights').innerHTML = h + '</table>';
+      document.querySelectorAll('#nights tr.click').forEach(function (r) { r.onclick = function () { openNight(r.dataset.night); }; });
+    }
+
+    // Chart updates
+    var c = d.charts;
+    $('chNote').innerHTML = c.total ? 'New charts first seen in each local hour over the last ' + $('days').value + ' days. ' +
+      'Put the lead times just after the busy hours so each one uses a fresh chart.' : '<span class="empty">No charts yet.</span>';
+    $('chBars').innerHTML = c.total ? bars(c.by_hour) : '';
+    $('chList').innerHTML = c.recent.length ? table(['First seen', 'Chart starts'], c.recent.map(function (r) { return [r.seen, r.starts]; }), []) : '<p class="empty">None yet.</p>';
+    hoverBars();
+  }
+
+  // ---- one night ----
+  function openNight(night, keepView) {
+    selNight = night;
+    document.querySelectorAll('#nights tr.click').forEach(function (r) { r.classList.toggle('sel', r.dataset.night === night); });
+    fetch('/api/night?date=' + night).then(function (r) { return r.json(); }).then(function (nd) {
+      nightData = nd;
+      if (!keepView || selView >= nd.views.length) selView = 0;
+      var dt = new Date(night + 'T12:00:00');
+      $('dTitle').textContent = 'Night of ' + dt.toLocaleDateString(undefined, {weekday: 'long', month: 'long', day: 'numeric'});
+      $('detail').hidden = false;
+      drawNight();
+      $('detail').scrollIntoView({behavior: 'smooth', block: 'start'});
+    });
+  }
+
+  function drawNight() {
+    var nd = nightData;
+    if (!nd.views.length) { $('dViews').innerHTML = ''; $('dChart').innerHTML = '<p class="empty">No chart covers this night.</p>'; $('dTable').innerHTML = ''; $('dLegend').innerHTML = ''; $('dNote').textContent = ''; return; }
+    $('dViews').innerHTML = nd.views.map(function (v, i) {
+      return '<button type="button" class="tbtn' + (i === selView ? ' act' : '') + '" data-i="' + i + '">' + esc(v.lead) + (v.verdict ? ': ' + v.verdict : '') + '</button>';
+    }).join('');
+    document.querySelectorAll('#dViews .tbtn').forEach(function (b) { b.onclick = function () { selView = +b.dataset.i; drawNight(); }; });
+    var v = nd.views[selView];
+    $('dNote').innerHTML = 'Chart first seen ' + esc(v.chart_seen) + '. Shaded: the dark hours that are scored' +
+      (v.hours.some(function (h) { return h.dark && !h.after_cut; }) ? ' (hours already past at the lead time are left out)' : '') + '.';
+    var keys = ['rdps', 'ecmwf', 'hrrr', 'blend', 'obs'];
+    $('dNote').innerHTML += ' Observed: the cloudiest of the IR sensor, the star count&rsquo;s shortfall from a clear night' +
+      (nd.star_ref ? ' (' + nd.star_ref + ' stars)' : '') + ' and CloudDetect&rsquo;s P(cloudy); hover or open Hour by hour for each.';
+    $('dLegend').innerHTML = keys.map(function (k) {
+      var style = k === 'blend' ? 'background:repeating-linear-gradient(90deg,var(--blend) 0 5px,transparent 5px 8px)' : 'background:' + COLOR[k] + (k === 'obs' ? ';height:4px' : '');
+      return '<span><b style="' + style + '"></b>' + NAME[k] + '</span>';
+    }).join('');
+    $('dChart').innerHTML = lineChart(v.hours, keys, nd.threshold);
+    hoverLine(v.hours, keys);
+    $('dStarsWrap').hidden = !nd.has_stars;
+    $('dStars').innerHTML = nd.has_stars ? starBars(v.hours) : '';
+    hoverStars(v.hours);
+    var f = function (x) { return x == null ? '&ndash;' : x + '%'; };
+    var head = ['Hour', 'Dark', 'RDPS', 'ECMWF', 'HRRR', 'Blend', 'Transp.', 'Observed', 'IR sensor'], num = [2, 3, 4, 5, 6, 7, 8];
+    if (nd.has_stars) { head.push('Star shortfall'); num.push(head.length - 1); }
+    if (nd.has_cd) { head.push('CloudDetect'); num.push(head.length - 1); }
+    if (nd.has_stars) { head.push('Stars (max)', 'Exposure'); num.push(head.length - 2, head.length - 1); }
+    $('dTable').innerHTML = table(head, v.hours.map(function (h) {
+      var r = [h.t + ':00', h.dark ? (h.after_cut ? 'yes' : 'past') : '', f(h.rdps), f(h.ecmwf), f(h.hrrr), f(h.blend), h.trans == null ? '&ndash;' : h.trans,
+        f(h.obs) + (h.driver && h.driver !== 'sensor' ? ' <span class="status-label">' + DRIVER[h.driver] + '</span>' : ''), f(h.sensor)];
+      if (nd.has_stars) r.push(f(h.star_cloud));
+      if (nd.has_cd) r.push(f(h.cd));
+      if (nd.has_stars) r.push(h.stars == null ? '&ndash;' : h.stars + ' (' + h.stars_max + ')', h.exposure == null ? '&ndash;' : h.exposure + ' s');
+      return r;
+    }), num);
+  }
+
+  // ---- SVG bars: star count per hour, on the line chart's x positions ----
+  var S = {H: 150, T: 10, B: 26};
+  function starBars(hours) {
+    var n = hours.length, max = Math.max.apply(null, hours.map(function (h) { return h.stars || 0; }).concat([10]));
+    var nice = Math.pow(10, Math.floor(Math.log10(max))), top = Math.ceil(max / nice) * nice;
+    var y = function (c) { return S.T + (S.H - S.T - S.B) * (1 - c / top); };
+    var step = (G.W - G.L - G.R) / Math.max(1, n - 1), bw = Math.max(4, step - 6);
+    var s = '<svg viewBox="0 0 ' + G.W + ' ' + S.H + '" width="100%" role="img" aria-label="Star count by hour">';
+    hours.forEach(function (h, i) {
+      if (h.dark && h.after_cut) s += '<rect x="' + (xAt(i, n) - step / 2) + '" y="' + S.T + '" width="' + step + '" height="' + (S.H - S.T - S.B) + '" fill="#0f3460" opacity=".55"/>';
+    });
+    [0, top / 2, top].forEach(function (c) {
+      s += '<line x1="' + G.L + '" x2="' + (G.W - G.R) + '" y1="' + y(c) + '" y2="' + y(c) + '" stroke="#2d3561"/>' +
+        '<text x="' + (G.L - 8) + '" y="' + (y(c) + 4) + '" fill="#8899aa" font-size="11" text-anchor="end">' + Math.round(c) + '</text>';
+    });
+    hours.forEach(function (h, i) {
+      var x = xAt(i, n) - bw / 2;
+      if (h.stars) {
+        var t = y(h.stars), base = S.H - S.B, r = Math.min(4, (base - t) / 2);
+        s += '<path d="M' + x + ' ' + base + 'V' + (t + r) + 'q0 -' + r + ' ' + r + ' -' + r + 'h' + (bw - 2 * r) + 'q' + r + ' 0 ' + r + ' ' + r + 'V' + base + 'Z" fill="var(--stars)"/>';
+      }
+      if (i % 2 === 0) s += '<text x="' + xAt(i, n) + '" y="' + (S.H - 8) + '" fill="#8899aa" font-size="11" text-anchor="middle">' + h.t + '</text>';
+      s += '<rect class="sh" data-i="' + i + '" x="' + (xAt(i, n) - step / 2) + '" y="' + S.T + '" width="' + step + '" height="' + (S.H - S.T - S.B) + '" fill="transparent"/>';
+    });
+    return s + '</svg>';
+  }
+  function hoverStars(hours) {
+    var tip = $('tip');
+    document.querySelectorAll('#dStars .sh').forEach(function (r) {
+      var h = hours[+r.dataset.i];
+      r.onmousemove = function (e) {
+        tip.innerHTML = '<strong>' + h.t + ':00</strong>' + (h.dark ? '' : ' <span class="status-label">(not dark)</span>') + '<br>' +
+          (h.stars == null ? 'No images' : 'Stars ' + h.stars + ' (best image ' + h.stars_max + ')<br><span class="status-label">Exposure ' + h.exposure + ' s</span>');
+        place(tip, e);
+      };
+      r.onmouseleave = function () { tip.style.display = 'none'; };
+    });
+  }
+
+  // ---- SVG line chart: cloud % over the night's 24 hours ----
+  var G = {W: 860, H: 320, L: 44, R: 70, T: 14, B: 30};
+  function xAt(i, n) { return G.L + (n <= 1 ? 0 : i * (G.W - G.L - G.R) / (n - 1)); }
+  function yAt(p) { return G.T + (100 - p) * (G.H - G.T - G.B) / 100; }
+  function lineChart(hours, keys, thr) {
+    var n = hours.length, s = '<svg viewBox="0 0 ' + G.W + ' ' + G.H + '" width="100%" role="img" aria-label="Cloud cover by hour">';
+    hours.forEach(function (h, i) {  // scored dark hours
+      if (h.dark && h.after_cut) {
+        var w = (G.W - G.L - G.R) / Math.max(1, n - 1);
+        s += '<rect x="' + (xAt(i, n) - w / 2) + '" y="' + G.T + '" width="' + w + '" height="' + (G.H - G.T - G.B) + '" fill="#0f3460" opacity=".55"/>';
+      }
+    });
+    [0, 25, 50, 75, 100].forEach(function (p) {
+      s += '<line x1="' + G.L + '" x2="' + (G.W - G.R) + '" y1="' + yAt(p) + '" y2="' + yAt(p) + '" stroke="#2d3561" stroke-width="1"/>' +
+        '<text x="' + (G.L - 8) + '" y="' + (yAt(p) + 4) + '" fill="#8899aa" font-size="11" text-anchor="end">' + p + '%</text>';
+    });
+    s += '<line x1="' + G.L + '" x2="' + (G.W - G.R) + '" y1="' + yAt(thr) + '" y2="' + yAt(thr) + '" stroke="#81c784" stroke-width="1" stroke-dasharray="3 4"/>' +
+      '<text x="' + (G.L + 4) + '" y="' + (yAt(thr) - 5) + '" fill="#8899aa" font-size="11">clear &le; ' + thr + '%</text>';
+    hours.forEach(function (h, i) { if (i % 2 === 0) s += '<text x="' + xAt(i, n) + '" y="' + (G.H - 10) + '" fill="#8899aa" font-size="11" text-anchor="middle">' + h.t + '</text>'; });
+    var ends = [];
+    keys.forEach(function (k) {
+      var d = '', pen = false, last = null;
+      hours.forEach(function (h, i) {
+        if (h[k] == null) { pen = false; return; }
+        d += (pen ? 'L' : 'M') + xAt(i, n).toFixed(1) + ' ' + yAt(h[k]).toFixed(1); pen = true; last = [i, h[k]];
+      });
+      if (!d) return;
+      var obs = k === 'obs';
+      s += '<path d="' + d + '" fill="none" stroke="' + COLOR[k] + '" stroke-width="' + (obs ? 3 : 2) + '" stroke-linejoin="round" stroke-linecap="round"' +
+        (k === 'blend' ? ' stroke-dasharray="5 3"' : '') + '/>';
+      if (obs) hours.forEach(function (h, i) { if (h.obs != null) s += '<circle cx="' + xAt(i, n) + '" cy="' + yAt(h.obs) + '" r="4" fill="' + COLOR.obs + '" stroke="#16213e" stroke-width="2"/>'; });
+      ends.push({k: k, y: yAt(last[1]), x: xAt(last[0], n)});
+    });
+    // Direct labels: lines reaching the last hour are labelled in the right margin (nudged apart);
+    // a line that stops early (the sensor, mid-night) is labelled where it stops.
+    var edge = xAt(n - 1, n), right = ends.filter(function (e) { return e.x >= edge - 1; });
+    right.sort(function (a, b) { return a.y - b.y; });
+    for (var i = 1; i < right.length; i++) if (right[i].y - right[i - 1].y < 13) right[i].y = right[i - 1].y + 13;
+    ends.forEach(function (e) {
+      var early = e.x < edge - 1;
+      s += '<text x="' + (early ? e.x + 8 : G.W - G.R + 6) + '" y="' + (e.y + (early ? -8 : 4)) + '" fill="#b0b0b0" font-size="11">' + NAME[e.k] + '</text>';
+    });
+    s += '<line id="xh" x1="0" x2="0" y1="' + G.T + '" y2="' + (G.H - G.B) + '" stroke="#8899aa" stroke-width="1" visibility="hidden"/>';
+    s += '<rect id="hit" x="' + G.L + '" y="' + G.T + '" width="' + (G.W - G.L - G.R) + '" height="' + (G.H - G.T - G.B) + '" fill="transparent"/>';
+    return s + '</svg>';
+  }
+  function hoverLine(hours, keys) {
+    var svg = document.querySelector('#dChart svg'); if (!svg) return;
+    var hit = svg.querySelector('#hit'), xh = svg.querySelector('#xh'), tip = $('tip'), n = hours.length;
+    hit.onmousemove = function (e) {
+      var r = svg.getBoundingClientRect(), x = (e.clientX - r.left) * G.W / r.width;
+      var i = Math.max(0, Math.min(n - 1, Math.round((x - G.L) / ((G.W - G.L - G.R) / Math.max(1, n - 1)))));
+      var h = hours[i];
+      xh.setAttribute('x1', xAt(i, n)); xh.setAttribute('x2', xAt(i, n)); xh.setAttribute('visibility', 'visible');
+      tip.innerHTML = '<strong>' + h.t + ':00</strong>' + (h.dark ? '' : ' <span class="status-label">(not dark)</span>') + '<br>' + keys.map(function (k) {
+        return '<span class="k" style="background:' + COLOR[k] + '"></span>' + NAME[k] + ' ' + (h[k] == null ? '&ndash;' : h[k] + '%');
+      }).join('<br>') + '<br><span class="status-label">Transparency ' + (h.trans == null ? '&ndash;' : h.trans) + '/5' +
+        (h.stars != null ? ' &middot; ' + h.stars + ' stars' : '') + '</span>' +
+        (h.obs != null ? '<br><span class="status-label">Observed from: IR ' + (h.sensor == null ? '&ndash;' : Math.round(h.sensor) + '%') +
+          ', stars ' + (h.star_cloud == null ? '&ndash;' : h.star_cloud + '%') + ', CloudDetect ' + (h.cd == null ? '&ndash;' : h.cd + '%') + '</span>' : '');
+      place(tip, e);
+    };
+    hit.onmouseleave = function () { tip.style.display = 'none'; xh.setAttribute('visibility', 'hidden'); };
+  }
+
+  // ---- SVG bars: charts first seen per local hour ----
+  function bars(counts) {
+    var W = 860, H = 220, L = 34, R = 10, T = 12, B = 28, max = Math.max.apply(null, counts.concat([1]));
+    var step = (W - L - R) / 24, bw = step - 4, s = '<svg viewBox="0 0 ' + W + ' ' + H + '" width="100%" role="img" aria-label="Charts per hour">';
+    var y = function (c) { return T + (H - T - B) * (1 - c / max); };
+    (max >= 4 ? [0, Math.round(max / 2), max] : [0, max]).forEach(function (c) {
+      s += '<line x1="' + L + '" x2="' + (W - R) + '" y1="' + y(c) + '" y2="' + y(c) + '" stroke="#2d3561"/><text x="' + (L - 6) + '" y="' + (y(c) + 4) + '" fill="#8899aa" font-size="11" text-anchor="end">' + Math.round(c) + '</text>';
+    });
+    counts.forEach(function (c, h) {
+      var x = L + h * step + 2, top = y(c), ht = H - B - top;
+      if (c) s += '<path d="M' + x + ' ' + (H - B) + 'V' + (top + 4) + 'q0 -4 4 -4h' + (bw - 8) + 'q4 0 4 4V' + (H - B) + 'Z" fill="var(--rdps)"/>';
+      s += '<rect class="bh" data-h="' + h + '" data-c="' + c + '" x="' + (L + h * step) + '" y="' + T + '" width="' + step + '" height="' + (H - T - B) + '" fill="transparent"/>';
+      if (h % 2 === 0) s += '<text x="' + (x + bw / 2) + '" y="' + (H - 10) + '" fill="#8899aa" font-size="11" text-anchor="middle">' + (h < 10 ? '0' : '') + h + '</text>';
+    });
+    return s + '</svg>';
+  }
+  function hoverBars() {
+    var tip = $('tip');
+    document.querySelectorAll('#chBars .bh').forEach(function (r) {
+      r.onmousemove = function (e) { var h = +r.dataset.h; tip.innerHTML = '<strong>' + (h < 10 ? '0' : '') + h + ':00&ndash;' + (h < 9 ? '0' : '') + (h + 1) + ':00</strong><br>' + r.dataset.c + ' new chart' + (r.dataset.c === '1' ? '' : 's'); place(tip, e); };
+      r.onmouseleave = function () { tip.style.display = 'none'; };
+    });
+  }
+  function place(tip, e) {
+    tip.style.display = 'block';
+    var x = e.pageX + 14, y = e.pageY + 14;
+    if (x + tip.offsetWidth > window.scrollX + document.documentElement.clientWidth - 8) x = e.pageX - tip.offsetWidth - 14;
+    tip.style.left = x + 'px'; tip.style.top = y + 'px';
+  }
+
+  load();
+})();
+</script>
+</body>
+</html>

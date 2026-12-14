@@ -1,6 +1,9 @@
 {
   "chart": "c3nbm",
   "cloudroll_url": "http://127.0.0.1:8090",
+  "allsky_url": "https://skypi.iot.thesmarts.ca/indi-allsky",
+  "allsky_camera_id": 1,
+  "clouddetect_url": "http://127.0.0.1:8091",
   "timezone": "America/Edmonton",
   "database": "forecast_verify.sqlite",
   "min_samples_per_hour": 20,
@@ -10,6 +13,13 @@
     {"name": "evening of", "day": 0, "time": "18:00"}
   ],
   "max_forecast_age_hours": 8,
+  "observed": {
+    "use_stars": true,
+    "use_clouddetect": true,
+    "star_ref_percentile": 90,
+    "star_ref_days": 30,
+    "star_min_exposure": 0.5
+  },
   "scoring": {
     "good_max_cloud": 20,
     "good_min_trans": 3,

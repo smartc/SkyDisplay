@@ -6,6 +6,8 @@ cover (from CloudRoll), then scores each cloud model, and SkyDisplay's blend, ag
 at the lead times you look at the forecast: the day before, the morning of and the afternoon of.
 
     forecast_verify.py collect            fetch the chart if it changed, pull new CloudRoll readings (run every 20 min)
+                                          and, if set up, indi-allsky's star count and CloudDetect's P(cloudy)
+    forecast_verify.py backfill [--days N] read the sky observations further back, once, after adding a source
     forecast_verify.py report [--days N]  accuracy per model and lead time, suggested weights
     forecast_verify.py nights [--days N]  night by night: what each lead time said, and what happened
     forecast_verify.py export FILE.csv    every forecast hour paired with its observation, for your own analysis
@@ -29,9 +31,7 @@ import urllib.error
 import urllib.request
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
-from zoneinfo import ZoneInfo
-
-from PIL import Image
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 HERE = Path(__file__).resolve().parent
 UA = "SkyDisplay-forecast-verify/1.0"
@@ -41,6 +41,11 @@ MODEL_NAME = {"rdps": "RDPS", "ecmwf": "ECMWF", "hrrr": "HRRR", "blend": "Blend"
 DEFAULTS = {
     "chart": "",                                  # chart ID (e.g. abcde) or chart page URL
     "cloudroll_url": "http://127.0.0.1:8090",     # CloudRoll's web UI (its /api/ endpoints)
+    # Optional extra sky observations; leave empty to skip. indi-allsky's star count catches thin high cloud that
+    # the IR sensor reads as clear. The allsky host must be in the same time zone (its chart times are local).
+    "allsky_url": "",                             # indi-allsky web UI, e.g. https://allsky.local/indi-allsky
+    "allsky_camera_id": 1,
+    "clouddetect_url": "",                        # CloudDetect's web UI, e.g. http://127.0.0.1:8091
     "timezone": "UTC",                            # IANA zone for "morning of", "afternoon of" and night dates
     "database": "forecast_verify.sqlite",         # relative to this script
     "min_samples_per_hour": 20,                   # sensor readings needed for an hour to count
@@ -52,6 +57,15 @@ DEFAULTS = {
         {"name": "evening of", "day": 0, "time": "18:00"},
     ],
     "max_forecast_age_hours": 8,                  # ignore a lead time if the newest chart then was older than this
+    # What the sky did, for scoring: the cloudiest of the IR sensor's cloud %, the star count's shortfall from a
+    # clear night, and CloudDetect's P(cloudy) as a %. The IR sensor misses thin high cloud; the other two don't.
+    "observed": {
+        "use_stars": True,
+        "use_clouddetect": True,
+        "star_ref_percentile": 90,     # a clear night's star count: this percentile of full-exposure hours ...
+        "star_ref_days": 30,           # ... over this many days up to the night (moonlit hours pull it down)
+        "star_min_exposure": 0.5,      # skip the star count when the exposure is below this share of the longest
+    },
     # SkyDisplay's scoring settings (the Forecast tab); keep them the same as the display's.
     "scoring": {
         "good_max_cloud": 20, "good_min_trans": 3, "go_min_hours": 4, "lone_hours": 3,
@@ -74,7 +88,12 @@ def load_config(path):
                 cfg[k] = v
     if not cfg["chart"]:
         sys.exit(f"Set \"chart\" in {path} (copy config.example.json).")
-    cfg["tz"] = ZoneInfo(cfg["timezone"])
+    try:
+        cfg["tz"] = ZoneInfo(cfg["timezone"])
+    except ZoneInfoNotFoundError:  # Windows without the tzdata package: use this computer's zone
+        cfg["tz"] = datetime.now().astimezone().tzinfo
+        cfg["tz_fallback"] = True
+        print(f"Time zone {cfg['timezone']} not found (pip install tzdata); using this computer's.", file=sys.stderr)
     return cfg
 
 
@@ -93,6 +112,11 @@ def open_db(cfg):
             PRIMARY KEY (snapshot_id, valid_utc));
         CREATE TABLE IF NOT EXISTS observations (
             hour_utc INTEGER PRIMARY KEY, cloud REAL, samples INTEGER, raining REAL, sqm REAL);
+        CREATE TABLE IF NOT EXISTS allsky (
+            hour_utc INTEGER PRIMARY KEY, stars REAL, stars_min INTEGER, stars_max INTEGER, exposure REAL,
+            samples INTEGER);
+        CREATE TABLE IF NOT EXISTS clouddetect (
+            hour_utc INTEGER PRIMARY KEY, p_cloudy REAL, cloudy_frac REAL, samples INTEGER);
     """)
     return db
 
@@ -124,7 +148,8 @@ def nearest(rgb, key):
 
 def decode_chart(gif_bytes):
     """Return a list of hourly dicts (column 0 first), or raise ValueError if the layout changed."""
-    im = Image.open(io.BytesIO(gif_bytes)).convert("RGB")
+    from PIL import Image  # only collect needs Pillow; the reports and the viewer don't
+    im =Image.open(io.BytesIO(gif_bytes)).convert("RGB")
     w, h = im.size
     if w < 600 or h < 250:
         raise ValueError(f"unexpected size {w}x{h}")
@@ -278,6 +303,76 @@ def collect_observations(cfg, db, days=3):
     print(f"cloudroll: {len(rows)} hours updated")
 
 
+def hour_of(t):
+    """The chart hour a reading belongs to: [hour - 30 min, hour + 30 min)."""
+    return int((t + 1800) // 3600 * 3600)
+
+
+def median(xs):
+    s = sorted(xs)
+    n = len(s)
+    return None if not n else s[n // 2] if n % 2 else (s[n // 2 - 1] + s[n // 2]) / 2
+
+
+def collect_allsky(cfg, db, since=None):
+    """Hourly star count from indi-allsky's chart data (one value per image): median, min, max, and the median
+    exposure (short exposures mean twilight or daylight, where the count means nothing). By default it re-reads
+    from two hours before the last stored hour, so a stopped Pi catches up (up to 14 days)."""
+    base = cfg.get("allsky_url", "").rstrip("/")
+    if not base:
+        return
+    tz, now = cfg["tz"], int(time.time())
+    if since is None:
+        last = db.execute("SELECT MAX(hour_utc) FROM allsky").fetchone()[0]
+        since = max(last - 2 * 3600, now - 14 * 86400) if last else now - 26 * 3600
+    since = since // 3600 * 3600 - 1800  # start on an hour's boundary so the first hour is whole
+    samples = {}
+    for start in range(since, now, 12 * 3600):
+        end = min(start + 12 * 3600, now)
+        url = f"{base}/js/charts?camera_id={int(cfg.get('allsky_camera_id', 1))}&limit_s={end - start}&timestamp={end}"
+        cd = json.loads(http_get(url, timeout=120)[0])["chart_data"]
+        # Times are local HH:MM:SS with no date, oldest first: rebuild the dates from the window's start.
+        prev = datetime.fromtimestamp(start, tz) - timedelta(minutes=1)
+        for s, e in zip(cd.get("stars", []), cd.get("exp", [])):
+            hh, mm, ss = map(int, s["x"].split(":"))
+            t = prev.replace(hour=hh, minute=mm, second=ss, microsecond=0)
+            while t < prev:
+                t += timedelta(days=1)
+            prev = t
+            if s["y"] is not None:
+                samples[int(t.timestamp())] = (s["y"], e["y"])
+    buckets = {}
+    for t, v in samples.items():
+        buckets.setdefault(hour_of(t), []).append(v)
+    rows = [(h, median([s for s, _ in v]), min(s for s, _ in v), max(s for s, _ in v), median([e for _, e in v]), len(v))
+            for h, v in buckets.items() if h >= since + 1800]
+    db.executemany("INSERT OR REPLACE INTO allsky VALUES (?,?,?,?,?,?)", rows)
+    print(f"allsky: {len(rows)} hours updated")
+
+
+def collect_clouddetect(cfg, db, hours=26):
+    """Hourly mean P(cloudy) and share of readings judged cloudy, from CloudDetect's history (one a minute,
+    night only). Its history goes back about two days."""
+    base = cfg.get("clouddetect_url", "").rstrip("/")
+    if not base:
+        return
+    now = int(time.time())
+    buckets = {}
+    for r in json.loads(http_get(f"{base}/api/history?hours={int(hours)}", timeout=60)[0]):
+        if r.get("p") is None or r.get("src") not in (None, "fresh"):
+            continue
+        b = buckets.setdefault(hour_of(r["t"]), [0, 0.0, 0])
+        b[0] += 1
+        b[1] += r["p"]
+        b[2] += r.get("state") == "cloudy"
+    first = now - hours * 3600 + 1800  # the oldest hour may be cut short: keep it only if there's nothing better
+    full = [(h, b[1] / b[0], b[2] / b[0], b[0]) for h, b in buckets.items() if h >= first]
+    part = [(h, b[1] / b[0], b[2] / b[0], b[0]) for h, b in buckets.items() if h < first]
+    db.executemany("INSERT OR REPLACE INTO clouddetect VALUES (?,?,?,?)", full)
+    db.executemany("INSERT OR IGNORE INTO clouddetect VALUES (?,?,?,?)", part)
+    print(f"clouddetect: {len(full) + len(part)} hours updated")
+
+
 # ------------------------------------------------------------------------------------------------ scoring
 def cloud_pct(v):
     return None if v is None else 100 - v * 10
@@ -355,14 +450,25 @@ def lead_cutoff(night, lead, tz):
     return int(datetime(d.year, d.month, d.day, hh, mm, tzinfo=tz).timestamp())
 
 
-def pairs(cfg, db, days):
-    """Yield (lead name, night date, [hour dicts with forecast + observed cloud]) for each scored night."""
+def scored(hours):
+    """A night counts when most of its hours were observed."""
+    return bool(hours) and sum(h["obs"] is not None for h in hours) >= 0.75 * len(hours)
+
+
+def pairs(cfg, db, days, scored_only=True):
+    """Yield (lead name, night date, [hour dicts with forecast + observed cloud]) for each scored night.
+    With scored_only=False, also nights the sensor hasn't seen (yet), up to the last night forecast."""
     tz = cfg["tz"]
-    obs = {r[0]: r[1] for r in db.execute("SELECT hour_utc, cloud FROM observations WHERE samples >= ?",
-                                          (cfg["min_samples_per_hour"],))}
-    if not obs:
+    seen = observed(cfg, db)
+    obs = {h: o["obs"] for h, o in seen.items() if o.get("sensor") is not None}
+    ends = [night_of(max(obs), tz)] if obs else []
+    if not scored_only:
+        r = db.execute("SELECT MAX(valid_utc) FROM forecasts").fetchone()
+        if r and r[0]:
+            ends.append(night_of(r[0], tz))
+    if not ends:
         return
-    last = night_of(max(obs), tz)
+    last = max(ends)
     for k in range(days, -1, -1):
         night = last - timedelta(days=k)
         lo = int(datetime(night.year, night.month, night.day, 12, tzinfo=tz).timestamp())
@@ -378,9 +484,8 @@ def pairs(cfg, db, days):
             if not hours:
                 continue
             for h in hours:
-                h["obs"] = obs.get(h["valid"])
-            # Score only a night the sensor saw (most of it).
-            if sum(h["obs"] is not None for h in hours) >= 0.75 * len(hours):
+                h.update(dict.fromkeys(OBS_KEYS), **seen.get(h["valid"], {}))
+            if not scored_only or scored(hours):
                 yield lead["name"], night, hours
 
 
@@ -391,7 +496,7 @@ def fmt_utc(ts, cfg):
 
 def cmd_collect(cfg, db, args):
     ok = True
-    for step in (collect_chart, collect_observations):
+    for step in (collect_chart, collect_observations, collect_allsky, collect_clouddetect):
         try:
             step(cfg, db)
             db.commit()
@@ -401,13 +506,97 @@ def cmd_collect(cfg, db, args):
     return 0 if ok else 1
 
 
-def cmd_report(cfg, db, args):
+def cmd_backfill(cfg, db, args):
+    """Read further back than collect does, as far as each source keeps (CloudRoll's days, indi-allsky's
+    database, CloudDetect's ~2 days of history)."""
+    ok = True
+    for name, step in (("cloudroll", lambda: collect_observations(cfg, db, days=args.days)),
+                       ("allsky", lambda: collect_allsky(cfg, db, since=int(time.time()) - args.days * 86400)),
+                       ("clouddetect", lambda: collect_clouddetect(cfg, db, hours=args.days * 24))):
+        try:
+            step()
+            db.commit()
+        except Exception as e:
+            ok = False
+            print(f"{name}: {e}", file=sys.stderr)
+    return 0 if ok else 1
+
+
+SKY_KEYS = ("stars", "stars_max", "exposure", "cd_p", "cd_frac")
+
+
+def sky_obs(db, lo=None, hi=None):
+    """{hour_utc: {stars, stars_max, exposure, cd_p, cd_frac}} from indi-allsky and CloudDetect."""
+    lo, hi = lo or 0, hi or 2 ** 62
+    out = {}
+    for h, s, mx, e in db.execute("SELECT hour_utc, stars, stars_max, exposure FROM allsky WHERE hour_utc >= ? AND hour_utc < ?", (lo, hi)):
+        out.setdefault(h, {}).update(stars=s, stars_max=mx, exposure=e)
+    for h, p, f in db.execute("SELECT hour_utc, p_cloudy, cloudy_frac FROM clouddetect WHERE hour_utc >= ? AND hour_utc < ?", (lo, hi)):
+        out.setdefault(h, {}).update(cd_p=p, cd_frac=f)
+    return out
+
+
+OBS_KEYS = ("obs", "sensor", "star_cloud", "cd_cloud", "star_ref", "driver") + SKY_KEYS
+
+
+def observed(cfg, db, lo=None, hi=None):
+    """{hour_utc: {...}}: what the sky did each hour, as cloud %.
+      sensor      the IR sensor's cloud % (CloudRoll), when it has enough readings
+      star_cloud  100 * (1 - stars / star_ref): how far the hour's star count fell short of a clear night's
+      cd_cloud    CloudDetect's mean P(cloudy), as a %
+      obs         the cloudiest of those that are switched on and present; what the forecasts are scored against
+      driver      which of them set obs
+    star_ref is the star_ref_percentile of the hourly median star counts at full exposure over the star_ref_days
+    up to the end of the hour's night, so it follows the camera and the season."""
+    oc, tz = cfg.get("observed", DEFAULTS["observed"]), cfg["tz"]
+    lo, hi = lo or 0, hi or 2 ** 62
+    ref_days = int(oc.get("star_ref_days", 30))
+    out = {}
+    for h, c in db.execute("SELECT hour_utc, cloud FROM observations WHERE samples >= ? AND hour_utc >= ? AND hour_utc < ?",
+                           (cfg["min_samples_per_hour"], lo, hi)):
+        out[h] = {"sensor": c}
+    sky = sky_obs(db, max(0, lo - (ref_days + 1) * 86400), hi)
+    for h, s in sky.items():
+        if lo <= h < hi:
+            out.setdefault(h, {}).update(s)
+    # Star reference: hours at (nearly) the longest exposure are the dark ones.
+    max_exp = max((s.get("exposure") or 0 for s in sky.values()), default=0)
+    full = sorted((h, s["stars"]) for h, s in sky.items()
+                  if s.get("stars") and (s.get("exposure") or 0) >= 0.9 * max_exp > 0)
+    refs = {}
+
+    def star_ref(night):
+        if night not in refs:
+            end = int(datetime(night.year, night.month, night.day, 12, tzinfo=tz).timestamp()) + 86400
+            xs = sorted(v for h, v in full if end - ref_days * 86400 <= h < end)
+            pct_ = float(oc.get("star_ref_percentile", 90)) / 100
+            refs[night] = xs[min(len(xs) - 1, int(pct_ * len(xs)))] if len(xs) >= 12 else None
+        return refs[night]
+
+    for h, o in out.items():
+        o["star_cloud"] = o["cd_cloud"] = o["star_ref"] = None
+        if oc.get("use_stars", True) and o.get("stars") is not None \
+                and (o.get("exposure") or 0) >= float(oc.get("star_min_exposure", 0.5)) * max_exp > 0:
+            ref = star_ref(night_of(h, tz))
+            if ref:
+                o["star_ref"] = ref
+                o["star_cloud"] = max(0.0, min(100.0, 100 * (1 - o["stars"] / ref)))
+        if oc.get("use_clouddetect", True) and o.get("cd_p") is not None:
+            o["cd_cloud"] = 100 * o["cd_p"]
+        parts = [(v, k) for k, v in (("sensor", o.get("sensor")), ("stars", o["star_cloud"]), ("clouddetect", o["cd_cloud"]))
+                 if v is not None]
+        o["obs"], o["driver"] = max(parts) if parts else (None, None)
+    return out
+
+
+def compute_report(cfg, db, days):
+    """Accuracy per lead time and model, night verdict counts and suggested weights, as plain data."""
     sc, w = cfg["scoring"], weights(cfg)
     thr = sc["good_max_cloud"]
     keys = list(MODELS) + ["blend"]
-    stats = {}    # (lead, model) -> dict
-    nights = {}   # (lead, source) -> [said, happened]
-    for lead, night, hours in pairs(cfg, db, args.days):
+    stats = {}    # (lead, model) -> sums
+    nights = {}   # (lead, source) -> [(said, happened)]
+    for lead, night, hours in pairs(cfg, db, days):
         seen = [h for h in hours if h["obs"] is not None]
         for m in keys:
             s = stats.setdefault((lead, m), {"n": 0, "abs": 0.0, "sq": 0.0, "bias": 0.0, "h": 0, "miss": 0, "fa": 0, "cn": 0})
@@ -420,83 +609,123 @@ def cmd_report(cfg, db, args):
                 fc, oc = f <= thr, h["obs"] <= thr
                 s["h" if fc and oc else "miss" if oc else "fa" if fc else "cn"] += 1
         happened = verdict_from([h["obs"] for h in hours], [None] * len(hours), sc)
-        said = display_verdict(hours, cfg)
-        nights.setdefault((lead, "display"), []).append((said, happened))
+        nights.setdefault((lead, "display"), []).append((display_verdict(hours, cfg), happened))
         for m in MODELS:  # each model on its own, as if it had all the weight
             v = verdict_from([cloud_pct(h[m]) for h in hours], [max(0, h["trans"] or 0) for h in hours], sc)
             nights.setdefault((lead, m), []).append((v, happened))
 
-    if not stats:
-        print("Nothing to score yet: needs charts collected before a night and the sensor's readings for it.")
-        return 0
-    print(f"Hourly cloud, dark hours only. Clear = {thr}% or less. Forecast minus sensor: bias > 0 means the model"
-          " forecast more cloud than the sensor saw.\n")
-    print(f"{'Lead time':<14}{'Model':<7}{'Hours':>6}{'MAE %':>7}{'Bias %':>8}{'Clear hit':>11}{'False clear':>13}")
-    for lead in [l["name"] for l in cfg["leads"]]:
-        if not any(stats.get((lead, m), {}).get("n") for m in keys):
-            continue
+    lead_names = [l["name"] for l in cfg["leads"]]
+    out = {"threshold": thr, "weights": w, "leads": lead_names, "hours": [], "nights": [], "suggested": {}}
+    for lead in lead_names:
         for m in keys:
             s = stats.get((lead, m))
             if not s or not s["n"]:
                 continue
-            pod = s["h"] / (s["h"] + s["miss"]) if s["h"] + s["miss"] else float("nan")
-            far = s["fa"] / (s["h"] + s["fa"]) if s["h"] + s["fa"] else float("nan")
-            print(f"{lead:<14}{MODEL_NAME[m]:<7}{s['n']:>6}{s['abs'] / s['n']:>7.0f}{s['bias'] / s['n']:>+8.0f}"
-                  f"{pct(pod):>11}{pct(far):>13}")
-        print()
-    print("Clear hit: of the hours the sensor saw clear, the share the model called clear."
-          " False clear: of the hours the model called clear, the share that weren't.\n")
-
-    print("Nights (the sensor's GO / MAYBE / NO uses cloud only; the forecasts include transparency):")
-    print(f"{'Lead time':<14}{'Scored by':<10}{'Nights':>7}{'Right':>7}{'Said GO, was NO':>17}{'Said NO, was GO':>17}")
-    for lead in [l["name"] for l in cfg["leads"]]:
-        if (lead, "display") not in nights:
-            continue
+            out["hours"].append({
+                "lead": lead, "model": m, "n": s["n"], "mae": s["abs"] / s["n"], "bias": s["bias"] / s["n"],
+                "hit": s["h"] / (s["h"] + s["miss"]) if s["h"] + s["miss"] else None,
+                "false_clear": s["fa"] / (s["h"] + s["fa"]) if s["h"] + s["fa"] else None})
         for src in ["display"] + list(MODELS):
             r = nights.get((lead, src))
-            if not r:
-                continue
-            right = sum(a == b for a, b in r)
-            print(f"{lead:<14}{('SkyDisplay' if src == 'display' else MODEL_NAME[src]):<10}{len(r):>7}"
-                  f"{right:>7}{sum(a == 'GO' and b == 'NO' for a, b in r):>17}{sum(a == 'NO' and b == 'GO' for a, b in r):>17}")
-        print()
-
-    print("Suggested weights (1 / mean squared error, heaviest = 10), per lead time:")
-    for lead in [l["name"] for l in cfg["leads"]]:
+            if r:
+                out["nights"].append({"lead": lead, "source": src, "n": len(r), "right": sum(a == b for a, b in r),
+                                      "go_was_no": sum(a == "GO" and b == "NO" for a, b in r),
+                                      "no_was_go": sum(a == "NO" and b == "GO" for a, b in r)})
         inv = {m: stats[(lead, m)]["n"] / stats[(lead, m)]["sq"] for m in MODELS
                if (lead, m) in stats and stats[(lead, m)]["n"] >= 30 and stats[(lead, m)]["sq"] > 0}
-        if len(inv) < 2:
-            print(f"  {lead}: not enough hours yet (30 per model)")
-            continue
-        top = max(inv.values())
-        print(f"  {lead}: " + ", ".join(f"{MODEL_NAME[m]} {round(10 * inv[m] / top)}" for m in MODELS if m in inv))
-    print(f"\nCurrent weights: " + ", ".join(f"{MODEL_NAME[m]} {w[m]}" for m in MODELS))
+        if len(inv) >= 2:
+            top = max(inv.values())
+            out["suggested"][lead] = {m: round(10 * inv[m] / top) for m in MODELS if m in inv}
+    return out
+
+
+def cmd_report(cfg, db, args):
+    r = compute_report(cfg, db, args.days)
+    if not r["hours"]:
+        print("Nothing to score yet: needs charts collected before a night and the sensor's readings for it.")
+        return 0
+    print(f"Hourly cloud, dark hours only. Clear = {r['threshold']}% or less. Observed = the cloudiest of the IR sensor, the"
+          " star count's shortfall and CloudDetect. Bias = forecast minus observed: > 0 means the model forecast more cloud.\n")
+    print(f"{'Lead time':<14}{'Model':<7}{'Hours':>6}{'MAE %':>7}{'Bias %':>8}{'Clear hit':>11}{'False clear':>13}")
+    for lead in r["leads"]:
+        rows = [x for x in r["hours"] if x["lead"] == lead]
+        for x in rows:
+            print(f"{lead:<14}{MODEL_NAME[x['model']]:<7}{x['n']:>6}{x['mae']:>7.0f}{x['bias']:>+8.0f}"
+                  f"{pct(x['hit']):>11}{pct(x['false_clear']):>13}")
+        if rows:
+            print()
+    print("Clear hit: of the hours observed clear, the share the model called clear."
+          " False clear: of the hours the model called clear, the share that weren't.\n")
+
+    print("Nights (the observed GO / MAYBE / NO uses cloud only; the forecasts include transparency):")
+    print(f"{'Lead time':<14}{'Scored by':<10}{'Nights':>7}{'Right':>7}{'Said GO, was NO':>17}{'Said NO, was GO':>17}")
+    for lead in r["leads"]:
+        rows = [x for x in r["nights"] if x["lead"] == lead]
+        for x in rows:
+            name = "SkyDisplay" if x["source"] == "display" else MODEL_NAME[x["source"]]
+            print(f"{lead:<14}{name:<10}{x['n']:>7}{x['right']:>7}{x['go_was_no']:>17}{x['no_was_go']:>17}")
+        if rows:
+            print()
+
+    print("Suggested weights (1 / mean squared error, heaviest = 10), per lead time:")
+    for lead in r["leads"]:
+        s = r["suggested"].get(lead)
+        print(f"  {lead}: " + (", ".join(f"{MODEL_NAME[m]} {v}" for m, v in s.items()) if s else "not enough hours yet (30 per model)"))
+    print(f"\nCurrent weights: " + ", ".join(f"{MODEL_NAME[m]} {r['weights'][m]}" for m in MODELS))
     return 0
 
 
 def pct(x):
-    return "-" if x != x else f"{100 * x:.0f}%"
+    return "-" if x is None or x != x else f"{100 * x:.0f}%"
+
+
+def night_rows(cfg, db, days, scored_only=True):
+    """One dict per night: the sensor's verdict and clear hours, and per lead time SkyDisplay's verdict and each
+    model's longest clear run. Newest first."""
+    sc = cfg["scoring"]
+    thr = sc["good_max_cloud"]
+    rows = {}
+    for lead, night, hours in pairs(cfg, db, days, scored_only):
+        r = rows.setdefault(night, {"night": night.isoformat(), "leads": {}, "hours": hours})
+        if len(hours) > len(r["hours"]) or (scored(hours) and not scored(r["hours"])):
+            r["hours"] = hours  # the fullest view of the night's hours for the sensor columns
+        r["leads"][lead] = {"verdict": display_verdict(hours, cfg),
+                            "runs": {m: longest_run([h[m] is not None and cloud_pct(h[m]) <= thr for h in hours]) for m in MODELS}}
+    out = []
+    for night in sorted(rows, reverse=True):
+        r = rows[night]
+        hours = r.pop("hours")
+        obs = [h["obs"] for h in hours]
+        seen = sum(o is not None for o in obs)
+        r["scored"] = seen >= 0.75 * len(obs) if obs else False
+        r["sensor"] = verdict_from(obs, [None] * len(obs), sc) if r["scored"] else None
+        r["clear_hours"] = sum(o is not None and o <= thr for o in obs)
+        ir = [h["sensor"] for h in hours]  # the IR sensor on its own, as scored before the other sources
+        r["ir_verdict"] = verdict_from(ir, [None] * len(ir), sc) if sum(x is not None for x in ir) >= 0.75 * len(ir) else None
+        r["ir_clear_hours"] = sum(x is not None and x <= thr for x in ir)
+        r["seen_hours"], r["dark_hours"] = seen, len(obs)
+        stars = [h["stars"] for h in hours if h["stars"] is not None]
+        cd = [h["cd_frac"] for h in hours if h["cd_frac"] is not None]
+        r["stars"] = None if not stars else round(median(stars))     # median of the dark hours' medians
+        r["stars_hours"] = len(stars)
+        r["cd_cloudy"] = None if not cd else sum(cd) / len(cd)       # share of the dark hours' readings judged cloudy
+        r["cd_hours"] = len(cd)
+        out.append(r)
+    return out
 
 
 def cmd_nights(cfg, db, args):
-    sc, w = cfg["scoring"], weights(cfg)
-    rows = {}
-    for lead, night, hours in pairs(cfg, db, args.days):
-        r = rows.setdefault(night, {"hours": hours})
-        r[lead] = display_verdict(hours, cfg)
-        r[lead + " runs"] = " ".join(f"{MODEL_NAME[m][0]}{longest_run([h[m] is not None and cloud_pct(h[m]) <= sc['good_max_cloud'] for h in hours])}"
-                                     for m in MODELS)
     leads = [l["name"] for l in cfg["leads"]]
-    print(f"{'Night':<12}{'Sensor':<8}{'Clear h':>8}  " + "".join(f"{l:<26}" for l in leads))
-    for night in sorted(rows):
-        r = rows[night]
-        hours = r["hours"]
-        obs = [h["obs"] for h in hours]
-        happened = verdict_from(obs, [None] * len(obs), sc)
-        clear = sum(o is not None and o <= sc["good_max_cloud"] for o in obs)
-        cells = "".join(f"{(r.get(l, '-') + ('  ' + r[l + ' runs'] if l in r else '')):<26}" for l in leads)
-        print(f"{night.isoformat():<12}{happened:<8}{clear:>8}  {cells}")
-    print("\nEach lead time: SkyDisplay's verdict, then each model's longest clear run in hours (R RDPS, E ECMWF, H HRRR).")
+    print(f"{'Night':<12}{'Observed':<9}{'Clear h':>8}{'IR only':>9}{'Stars':>7}{'CD cloudy':>10}  " + "".join(f"{l:<26}" for l in leads))
+    for r in reversed(night_rows(cfg, db, args.days)):
+        cells = ""
+        for l in leads:
+            x = r["leads"].get(l)
+            cells += f"{(x['verdict'] + '  ' + ' '.join(f'{MODEL_NAME[m][0]}{n}' for m, n in x['runs'].items())) if x else '-':<26}"
+        stars = "-" if r["stars"] is None else r["stars"]
+        print(f"{r['night']:<12}{r['sensor']:<9}{r['clear_hours']:>8}{r['ir_verdict'] or '-':>9}{stars:>7}{pct(r['cd_cloudy']):>10}  {cells}")
+    print("\nStars: median star count over the dark hours (indi-allsky). CD cloudy: share of CloudDetect's readings judged cloudy.")
+    print("Each lead time: SkyDisplay's verdict, then each model's longest clear run in hours (R RDPS, E ECMWF, H HRRR).")
     return 0
 
 
@@ -504,13 +733,19 @@ def cmd_export(cfg, db, args):
     w = weights(cfg)
     with open(args.file, "w", newline="") as f:
         out = csv.writer(f)
-        out.writerow(["lead", "night", "valid_local", "rdps_pct", "ecmwf_pct", "hrrr_pct", "blend_pct", "transparency", "sensor_pct"])
+        out.writerow(["lead", "night", "valid_local", "rdps_pct", "ecmwf_pct", "hrrr_pct", "blend_pct", "transparency", "observed_pct", "observed_by", "ir_sensor_pct", "star_shortfall_pct",
+                      "stars_median", "stars_max", "allsky_exposure_s", "clouddetect_p_cloudy", "clouddetect_cloudy_share"])
         for lead, night, hours in pairs(cfg, db, args.days):
             for h in hours:
                 b = blend(h, w)
                 out.writerow([lead, night.isoformat(), datetime.fromtimestamp(h["valid"], cfg["tz"]).strftime("%Y-%m-%d %H:%M"),
                               cloud_pct(h["rdps"]), cloud_pct(h["ecmwf"]), cloud_pct(h["hrrr"]),
-                              None if b is None else round(b, 1), h["trans"], None if h["obs"] is None else round(h["obs"], 1)])
+                              None if b is None else round(b, 1), h["trans"], None if h["obs"] is None else round(h["obs"], 1), h["driver"],
+                              None if h["sensor"] is None else round(h["sensor"], 1),
+                              None if h["star_cloud"] is None else round(h["star_cloud"], 1),
+                              h["stars"], h["stars_max"], h["exposure"],
+                              None if h["cd_p"] is None else round(h["cd_p"], 3),
+                              None if h["cd_frac"] is None else round(h["cd_frac"], 3)])
     print(f"wrote {args.file}")
     return 0
 
@@ -543,6 +778,8 @@ def main():
     ap.add_argument("-c", "--config", default=str(HERE / "config.json"), help="config file (default: config.json next to this script)")
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("collect", help="fetch a new chart and new sensor readings")
+    p = sub.add_parser("backfill", help="read the sky observations further back (once, after adding a source)")
+    p.add_argument("--days", type=int, default=14)
     for name in ("report", "nights", "updates"):
         p = sub.add_parser(name)
         p.add_argument("--days", type=int, default=60 if name == "report" else 14, help="days to look back")
@@ -553,7 +790,7 @@ def main():
     cfg = load_config(Path(args.config))
     db = open_db(cfg)
     try:
-        return {"collect": cmd_collect, "report": cmd_report, "nights": cmd_nights, "export": cmd_export, "updates": cmd_updates}[args.cmd](cfg, db, args)
+        return {"collect": cmd_collect, "backfill": cmd_backfill, "report": cmd_report, "nights": cmd_nights, "export": cmd_export, "updates": cmd_updates}[args.cmd](cfg, db, args)
     finally:
         db.close()
 
